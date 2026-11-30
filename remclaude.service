@@ -8,6 +8,9 @@ Type=simple
 # Replace with the user this should run as, and the paths on your host.
 User=youruser
 Group=youruser
+# systemd's default PATH lacks ~/.local/bin, where the claude CLI usually
+# lives; without this the server fails at startup calibration.
+Environment=PATH=/home/youruser/.local/bin:/usr/local/bin:/usr/bin:/bin
 WorkingDirectory=/home/youruser/remclaude
 ExecStart=/home/youruser/remclaude/server /home/youruser/remclaude/config.json
 Restart=on-failure

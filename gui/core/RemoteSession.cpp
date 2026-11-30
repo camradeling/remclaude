@@ -1,48 +1,54 @@
 #include "RemoteSession.h"
-#include "SshWorker.h"
+#include "ProfileConnection.h"
+#include "ProfileStore.h"
 
 #include <QDir>
-#include <QFile>
 #include <QFileInfo>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QSaveFile>
-#include <QSettings>
+#include <QGuiApplication>
 #include <QStandardPaths>
-#include <QUrl>
 
-RemoteSession::RemoteSession(QObject* parent) : QObject(parent)
+RemoteSession::RemoteSession(ProfileStore* store, QObject* parent)
+    : QObject(parent), m_store(store), m_dataDir(resolveDataDir())
 {
-    m_dataDir = resolveDataDir();
     QDir().mkpath(m_dataDir);
+    m_placeholder = new ProfileConnection(QString(), m_store, m_dataDir, this);
 
-    QSettings s;
-    m_host       = s.value("conn/host").toString();
-    m_sshPort    = s.value("conn/sshPort", 22).toInt();
-    m_user       = s.value("conn/user").toString();
-    m_keyPath    = s.value("conn/keyPath", m_dataDir + "/id_ed25519").toString();
-    m_remoteHost = s.value("conn/remoteHost", "127.0.0.1").toString();
-    m_remotePort = s.value("conn/remotePort", 8765).toInt();
-    m_tokenPath  = s.value("conn/tokenPath", m_dataDir + "/token.txt").toString();
+    connect(m_store, &ProfileStore::currentChanged, this, &RemoteSession::activate);
+    connect(m_store, &ProfileStore::profilesChanged, this, &RemoteSession::profileStatesChanged);
+    connect(m_store, &ProfileStore::profileUpdated, this, [this](const QString& id) {
+        if (ProfileConnection* c = m_conns.value(id))
+            c->reconfigure(id == m_store->currentId() && m_store->isComplete(id));
+        else if (id == m_store->currentId() && m_store->isComplete(id))
+            ensure(id)->connectToServer();
+    });
+    connect(m_store, &ProfileStore::profileAboutToBeRemoved, this, [this](const QString& id) {
+        ProfileConnection* c = m_conns.take(id);
+        if (!c) return;
+        if (c == m_active) m_active = m_placeholder;
+        delete c;  // aborts and joins its worker thread
+        emit profileStatesChanged();
+    });
+    connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState s) {
+        if (s == Qt::ApplicationActive) onAppActive();
+    });
 
-    m_worker = new SshWorker;
-    m_worker->moveToThread(&m_thread);
-    connect(&m_thread, &QThread::finished, m_worker, &QObject::deleteLater);
-    connect(m_worker, &SshWorker::reply,            this, &RemoteSession::onReply);
-    connect(m_worker, &SshWorker::failed,           this, &RemoteSession::onFailed);
-    connect(m_worker, &SshWorker::connectedChanged, this, &RemoteSession::onConnectedChanged);
-    m_thread.start();
+    // Profiles with replies still owed from the last run reconnect to fetch them.
+    QDir pending(m_dataDir + "/pending");
+    for (const QString& fn : pending.entryList({"*.json"}, QDir::Files)) {
+        const QString id = fn.chopped(5);
+        if (id != m_store->currentId() && m_store->isComplete(id))
+            QMetaObject::invokeMethod(this, [this, id] { ensure(id)->connectToServer(); },
+                                      Qt::QueuedConnection);
+    }
 
-    // Auto-connect on startup if the connection is already configured.
-    if (!m_host.isEmpty() && !m_user.isEmpty() && QFileInfo::exists(m_keyPath))
-        QMetaObject::invokeMethod(this, &RemoteSession::connectToServer, Qt::QueuedConnection);
+    m_active = m_placeholder;
+    activate();
 }
 
 RemoteSession::~RemoteSession()
 {
-    m_worker->abort();
-    m_thread.quit();
-    m_thread.wait();
+    qDeleteAll(m_conns);
+    m_conns.clear();
 }
 
 QString RemoteSession::resolveDataDir()
@@ -62,246 +68,123 @@ QString RemoteSession::resolveDataDir()
 #endif
 }
 
-// ── settings ─────────────────────────────────────────────────────────────────
-
-void RemoteSession::saveSetting(const char* key, const QVariant& v)
+ProfileConnection* RemoteSession::ensure(const QString& id)
 {
-    QSettings s;
-    s.setValue(key, v);
-    emit settingsChanged();
+    if (id.isEmpty()) return m_placeholder;
+    if (ProfileConnection* c = m_conns.value(id)) return c;
+
+    auto* c = new ProfileConnection(id, m_store, m_dataDir);
+    m_conns.insert(id, c);
+    // Forward a connection's signals only while it is the one on screen.
+    auto fwd = [this, c](auto signal, auto ours) {
+        connect(c, signal, this, [this, c, ours] { if (c == m_active) emit (this->*ours)(); });
+    };
+    fwd(&ProfileConnection::connectedChanged,      &RemoteSession::connectedChanged);
+    fwd(&ProfileConnection::busyChanged,           &RemoteSession::busyChanged);
+    fwd(&ProfileConnection::messagesChanged,       &RemoteSession::messagesChanged);
+    fwd(&ProfileConnection::sessionsChanged,       &RemoteSession::sessionsChanged);
+    fwd(&ProfileConnection::currentSessionChanged, &RemoteSession::currentSessionChanged);
+    fwd(&ProfileConnection::lastCostChanged,       &RemoteSession::lastCostChanged);
+    connect(c, &ProfileConnection::stateChanged, this, &RemoteSession::profileStatesChanged);
+    connect(c, &ProfileConnection::errorOccurred, this, [this, c](const QString& msg) {
+        // Errors from background profiles wait on their red dot until you switch.
+        if (c == m_active) {
+            c->takeUnseenError();
+            emit errorOccurred(msg);
+        }
+    });
+    return c;
 }
 
-void RemoteSession::setHost(const QString& v)       { if (v != m_host)       { m_host = v.trimmed();       saveSetting("conn/host", m_host); } }
-void RemoteSession::setSshPort(int v)               { if (v != m_sshPort)    { m_sshPort = v;              saveSetting("conn/sshPort", v); } }
-void RemoteSession::setUser(const QString& v)       { if (v != m_user)       { m_user = v.trimmed();       saveSetting("conn/user", m_user); } }
-void RemoteSession::setKeyPath(const QString& v)    { if (v != m_keyPath)    { m_keyPath = v.trimmed();    saveSetting("conn/keyPath", m_keyPath); } }
-void RemoteSession::setRemoteHost(const QString& v) { if (v != m_remoteHost) { m_remoteHost = v.trimmed(); saveSetting("conn/remoteHost", m_remoteHost); } }
-void RemoteSession::setRemotePort(int v)            { if (v != m_remotePort) { m_remotePort = v;           saveSetting("conn/remotePort", v); } }
-void RemoteSession::setTokenPath(const QString& v)  { if (v != m_tokenPath)  { m_tokenPath = v.trimmed();  saveSetting("conn/tokenPath", m_tokenPath); } }
+void RemoteSession::activate()
+{
+    const QString id = m_store->currentId();
+    ProfileConnection* next = ensure(id);
+    if (m_active && m_active != next) m_active->setActive(false);
+    m_active = next;
+    m_active->setActive(true);
+    emitAll();
+
+    if (!id.isEmpty() && !m_active->everOpened() && m_store->isComplete(id))
+        m_active->connectToServer();
+    else if (m_active->connected())
+        m_active->refreshSessions(true);
+    const QString err = m_active->takeUnseenError();
+    if (!err.isEmpty()) emit errorOccurred(err);
+}
+
+void RemoteSession::emitAll()
+{
+    emit connectedChanged();
+    emit busyChanged();
+    emit messagesChanged();
+    emit sessionsChanged();
+    emit currentSessionChanged();
+    emit lastCostChanged();
+    emit profileStatesChanged();
+}
+
+void RemoteSession::onAppActive()
+{
+    for (ProfileConnection* c : std::as_const(m_conns)) c->checkAlive();
+}
+
+// ── forwarded state ──────────────────────────────────────────────────────────
+
+bool         RemoteSession::connected()       const { return m_active->connected(); }
+bool         RemoteSession::busy()            const { return m_active->busy(); }
+bool         RemoteSession::awaitingReplies() const { return m_active->awaitingReplies(); }
+QVariantList RemoteSession::messages()        const { return m_active->messages(); }
+QVariantList RemoteSession::sessions()        const { return m_active->sessions(); }
+QString      RemoteSession::currentSession()  const { return m_active->currentSession(); }
+double       RemoteSession::lastCost()        const { return m_active->lastCost(); }
+
+QVariantList RemoteSession::profileStates() const
+{
+    QVariantList out;
+    for (const QVariant& v : m_store->profiles()) {
+        const QString id = v.toMap().value("id").toString();
+        const ProfileConnection* c = m_conns.value(id);
+        QVariantMap s;
+        s["id"]        = id;
+        s["opened"]    = c != nullptr;
+        s["connected"] = c && c->connected();
+        s["busy"]      = c && c->busy();
+        s["awaiting"]  = c && c->awaitingReplies();
+        s["unread"]    = c ? c->unread() : 0;
+        s["error"]     = c ? c->lastError() : QString();
+        out.append(s);
+    }
+    return out;
+}
+
+int RemoteSession::otherUnread() const
+{
+    int n = 0;
+    for (const ProfileConnection* c : m_conns)
+        if (c != m_active) n += c->unread();
+    return n;
+}
+
+bool RemoteSession::profileBusy(const QString& id) const
+{
+    const ProfileConnection* c = m_conns.value(id);
+    return c && (c->busy() || c->awaitingReplies());
+}
 
 bool RemoteSession::fileExists(const QString& path) const
 {
     return !path.isEmpty() && QFileInfo::exists(path);
 }
 
-// ── connection ───────────────────────────────────────────────────────────────
+// ── forwarded actions ────────────────────────────────────────────────────────
 
-void RemoteSession::connectToServer()
-{
-    QFile tf(m_tokenPath);
-    if (!tf.open(QIODevice::ReadOnly)) {
-        emit errorOccurred(QStringLiteral("Cannot read token file: %1").arg(m_tokenPath));
-        return;
-    }
-    m_token = QString::fromUtf8(tf.readLine()).trimmed();
-    if (m_token.isEmpty()) {
-        emit errorOccurred(QStringLiteral("Token file is empty: %1").arg(m_tokenPath));
-        return;
-    }
-
-    SshConfig cfg;
-    cfg.host           = m_host;
-    cfg.sshPort        = m_sshPort;
-    cfg.user           = m_user;
-    cfg.keyPath        = m_keyPath;
-    cfg.knownHostsPath = m_dataDir + "/known_hosts";
-    cfg.remoteHost     = m_remoteHost;
-    cfg.remotePort     = m_remotePort;
-
-    setPending(+1);
-    QMetaObject::invokeMethod(m_worker, [w = m_worker, cfg] { w->connectTo(cfg); },
-                              Qt::QueuedConnection);
-    // Result arrives as reply("connect") or failed("connect").
-}
-
-void RemoteSession::disconnectFromServer()
-{
-    m_worker->abort();
-    QMetaObject::invokeMethod(m_worker, &SshWorker::disconnectFromHost, Qt::QueuedConnection);
-}
-
-void RemoteSession::onConnectedChanged(bool c)
-{
-    if (m_connected != c) {
-        m_connected = c;
-        emit connectedChanged();
-    }
-}
-
-void RemoteSession::cancel()
-{
-    m_worker->abort();
-}
-
-// ── requests ─────────────────────────────────────────────────────────────────
-
-void RemoteSession::send(const QString& tag, QJsonObject req)
-{
-    if (m_token.isEmpty()) {
-        emit errorOccurred(QStringLiteral("Not connected — open ⚙ Settings and press Connect"));
-        return;
-    }
-    req["token"] = m_token;
-    setPending(+1);
-    QMetaObject::invokeMethod(m_worker, [w = m_worker, tag, req] { w->request(tag, req); },
-                              Qt::QueuedConnection);
-}
-
-void RemoteSession::refreshSessions()
-{
-    send(QStringLiteral("list"), {{"cmd", "list"}});
-}
-
-void RemoteSession::createSession(const QString& name)
-{
-    const QString n = name.trimmed();
-    if (n.isEmpty()) return;
-    send(QStringLiteral("create:") + n, {{"cmd", "create"}, {"name", n}});
-}
-
-void RemoteSession::deleteSession(const QString& name)
-{
-    if (name.isEmpty()) return;
-    send(QStringLiteral("delete:") + name, {{"cmd", "delete"}, {"name", name}});
-}
-
-void RemoteSession::selectSession(const QString& name)
-{
-    setCurrent(name);
-}
-
-void RemoteSession::sendMessage(const QString& text)
-{
-    const QString t = text.trimmed();
-    if (t.isEmpty() || m_current.isEmpty() || busy()) return;
-    push(QStringLiteral("user"), t);
-    send(QStringLiteral("prompt:") + m_current,
-         {{"cmd", "prompt"}, {"name", m_current}, {"text", t}});
-}
-
-void RemoteSession::onReply(const QString& tag, const QJsonObject& resp)
-{
-    setPending(-1);
-    const bool ok = resp.value("ok").toBool();
-    if (!ok) {
-        emit errorOccurred(resp.value("error").toString(QStringLiteral("server error")));
-        return;
-    }
-
-    if (tag == QLatin1String("connect")) {
-        refreshSessions();
-    } else if (tag == QLatin1String("list")) {
-        m_sessions = resp.value("sessions").toArray().toVariantList();
-        emit sessionsChanged();
-        // Restore the last used session if it still exists.
-        if (m_current.isEmpty()) {
-            const QString last = QSettings().value("ui/lastSession").toString();
-            for (const QVariant& v : m_sessions)
-                if (v.toMap().value("name").toString() == last) {
-                    setCurrent(last);
-                    break;
-                }
-        }
-    } else if (tag.startsWith(QLatin1String("create:"))) {
-        setCurrent(resp.value("name").toString(tag.mid(7)));
-        refreshSessions();
-    } else if (tag.startsWith(QLatin1String("delete:"))) {
-        const QString name = tag.mid(7);
-        QFile::remove(historyPath(name));
-        if (name == m_current) setCurrent(QString());
-        refreshSessions();
-    } else if (tag.startsWith(QLatin1String("prompt:"))) {
-        const QString session = tag.mid(7);
-        m_lastCost = resp.value("cost_usd").toDouble();
-        emit lastCostChanged();
-        const QString result = resp.value("result").toString();
-        if (session == m_current) {
-            push(QStringLiteral("assistant"), result);
-        } else {
-            // User switched sessions while waiting: append to that session's file.
-            QFile f(historyPath(session));
-            QJsonArray arr;
-            if (f.open(QIODevice::ReadOnly)) arr = QJsonDocument::fromJson(f.readAll()).array();
-            f.close();
-            arr.append(QJsonObject{{"role", "assistant"}, {"text", result}});
-            QSaveFile out(historyPath(session));
-            if (out.open(QIODevice::WriteOnly)) {
-                out.write(QJsonDocument(arr).toJson());
-                out.commit();
-            }
-        }
-        if (resp.value("is_error").toBool())
-            emit errorOccurred(QStringLiteral("Claude reported an error for this prompt"));
-    }
-}
-
-void RemoteSession::onFailed(const QString& tag, const QString& error)
-{
-    setPending(-1);
-    if (tag == QLatin1String("connect")) {
-        m_token.clear();
-    }
-    emit errorOccurred(error);
-}
-
-// ── local history ────────────────────────────────────────────────────────────
-
-void RemoteSession::setCurrent(const QString& name)
-{
-    if (name == m_current) return;
-    m_current = name;
-    QSettings().setValue("ui/lastSession", name);
-    emit currentSessionChanged();
-    loadHistory();
-}
-
-QString RemoteSession::historyPath(const QString& session) const
-{
-    return m_dataDir + "/history/" +
-           QString::fromLatin1(QUrl::toPercentEncoding(session)) + ".json";
-}
-
-void RemoteSession::loadHistory()
-{
-    m_messages.clear();
-    if (!m_current.isEmpty()) {
-        QFile f(historyPath(m_current));
-        if (f.open(QIODevice::ReadOnly))
-            m_messages = QJsonDocument::fromJson(f.readAll()).array().toVariantList();
-    }
-    emit messagesChanged();
-}
-
-void RemoteSession::saveHistory() const
-{
-    if (m_current.isEmpty()) return;
-    QDir().mkpath(m_dataDir + "/history");
-    QSaveFile f(historyPath(m_current));
-    if (!f.open(QIODevice::WriteOnly)) return;
-    f.write(QJsonDocument(QJsonArray::fromVariantList(m_messages)).toJson());
-    f.commit();
-}
-
-void RemoteSession::clearHistory()
-{
-    m_messages.clear();
-    if (!m_current.isEmpty()) QFile::remove(historyPath(m_current));
-    emit messagesChanged();
-}
-
-void RemoteSession::push(const QString& role, const QString& text)
-{
-    QVariantMap msg;
-    msg["role"] = role;
-    msg["text"] = text;
-    m_messages.append(msg);
-    saveHistory();
-    emit messagesChanged();
-}
-
-void RemoteSession::setPending(int delta)
-{
-    const bool was = busy();
-    m_pending = qMax(0, m_pending + delta);
-    if (busy() != was) emit busyChanged();
-}
+void RemoteSession::connectToServer()                    { m_active->connectToServer(); }
+void RemoteSession::disconnectFromServer()               { m_active->disconnectFromServer(); }
+void RemoteSession::refreshSessions()                    { m_active->refreshSessions(); }
+void RemoteSession::createSession(const QString& name)   { m_active->createSession(name); }
+void RemoteSession::deleteSession(const QString& name)   { m_active->deleteSession(name); }
+void RemoteSession::selectSession(const QString& name)   { m_active->selectSession(name); }
+void RemoteSession::sendMessage(const QString& text)     { m_active->sendMessage(text); }
+void RemoteSession::cancel()                             { m_active->cancel(); }
+void RemoteSession::clearHistory()                       { m_active->clearHistory(); }

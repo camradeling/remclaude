@@ -1,64 +1,53 @@
 #pragma once
 
-#include <QJsonObject>
+#include <QHash>
 #include <QObject>
 #include <QString>
-#include <QThread>
 #include <QVariantList>
 
-class SshWorker;
+class ProfileConnection;
+class ProfileStore;
 
-// QML-facing controller (context property "remote"). Mirrors the shape of
-// confucius's TutorSession (messages/busy/errorOccurred) so the chat UI
-// carries over, and drives a remclaude server through SshWorker.
+// QML-facing controller (context property "remote"). Owns one
+// ProfileConnection per opened profile and forwards every property and
+// action to the *active* one (the current profile in ProfileStore), so the
+// chat and session screens stay profile-agnostic. Background connections
+// keep running; profileStates reports their status for the switcher.
 class RemoteSession : public QObject
 {
     Q_OBJECT
-    // state
     Q_PROPERTY(bool         connected      READ connected      NOTIFY connectedChanged)
     Q_PROPERTY(bool         busy           READ busy           NOTIFY busyChanged)
+    Q_PROPERTY(bool         awaitingReplies READ awaitingReplies NOTIFY profileStatesChanged)
     Q_PROPERTY(QVariantList messages       READ messages       NOTIFY messagesChanged)
     Q_PROPERTY(QVariantList sessions       READ sessions       NOTIFY sessionsChanged)
     Q_PROPERTY(QString      currentSession READ currentSession NOTIFY currentSessionChanged)
     Q_PROPERTY(double       lastCost       READ lastCost       NOTIFY lastCostChanged)
     Q_PROPERTY(QString      dataDir        READ dataDir        CONSTANT)
-    // settings
-    Q_PROPERTY(QString host       READ host       WRITE setHost       NOTIFY settingsChanged)
-    Q_PROPERTY(int     sshPort    READ sshPort    WRITE setSshPort    NOTIFY settingsChanged)
-    Q_PROPERTY(QString user       READ user       WRITE setUser       NOTIFY settingsChanged)
-    Q_PROPERTY(QString keyPath    READ keyPath    WRITE setKeyPath    NOTIFY settingsChanged)
-    Q_PROPERTY(QString remoteHost READ remoteHost WRITE setRemoteHost NOTIFY settingsChanged)
-    Q_PROPERTY(int     remotePort READ remotePort WRITE setRemotePort NOTIFY settingsChanged)
-    Q_PROPERTY(QString tokenPath  READ tokenPath  WRITE setTokenPath  NOTIFY settingsChanged)
+    // [{id, connected, busy, awaiting, unread, error}] for every profile.
+    Q_PROPERTY(QVariantList profileStates  READ profileStates  NOTIFY profileStatesChanged)
+    // Unread replies in profiles other than the current one.
+    Q_PROPERTY(int          otherUnread    READ otherUnread    NOTIFY profileStatesChanged)
 
 public:
-    explicit RemoteSession(QObject* parent = nullptr);
+    explicit RemoteSession(ProfileStore* store, QObject* parent = nullptr);
     ~RemoteSession() override;
 
-    bool         connected()      const { return m_connected; }
-    bool         busy()           const { return m_pending > 0; }
-    QVariantList messages()       const { return m_messages; }
-    QVariantList sessions()       const { return m_sessions; }
-    QString      currentSession() const { return m_current; }
-    double       lastCost()       const { return m_lastCost; }
-    QString      dataDir()        const { return m_dataDir; }
+    static QString resolveDataDir();
 
-    QString host()       const { return m_host; }
-    int     sshPort()    const { return m_sshPort; }
-    QString user()       const { return m_user; }
-    QString keyPath()    const { return m_keyPath; }
-    QString remoteHost() const { return m_remoteHost; }
-    int     remotePort() const { return m_remotePort; }
-    QString tokenPath()  const { return m_tokenPath; }
-    void setHost(const QString& v);
-    void setSshPort(int v);
-    void setUser(const QString& v);
-    void setKeyPath(const QString& v);
-    void setRemoteHost(const QString& v);
-    void setRemotePort(int v);
-    void setTokenPath(const QString& v);
+    bool         connected()       const;
+    bool         busy()            const;
+    bool         awaitingReplies() const;
+    QVariantList messages()        const;
+    QVariantList sessions()        const;
+    QString      currentSession()  const;
+    double       lastCost()        const;
+    QString      dataDir()         const { return m_dataDir; }
+    QVariantList profileStates()   const;
+    int          otherUnread()     const;
 
     Q_INVOKABLE bool fileExists(const QString& path) const;
+    Q_INVOKABLE bool profileBusy(const QString& id) const;
     Q_INVOKABLE void connectToServer();
     Q_INVOKABLE void disconnectFromServer();
     Q_INVOKABLE void refreshSessions();
@@ -76,37 +65,19 @@ signals:
     void sessionsChanged();
     void currentSessionChanged();
     void lastCostChanged();
-    void settingsChanged();
+    void profileStatesChanged();
     void errorOccurred(const QString& msg);
 
-private slots:
-    void onReply(const QString& tag, const QJsonObject& resp);
-    void onFailed(const QString& tag, const QString& error);
-    void onConnectedChanged(bool c);
-
 private:
-    void    send(const QString& tag, QJsonObject req);
-    void    push(const QString& role, const QString& text);
-    void    setPending(int delta);
-    void    setCurrent(const QString& name);
-    void    loadHistory();
-    void    saveHistory() const;
-    QString historyPath(const QString& session) const;
-    void    saveSetting(const char* key, const QVariant& v);
-    static QString resolveDataDir();
+    ProfileConnection* active() const { return m_active; }
+    ProfileConnection* ensure(const QString& id);
+    void               activate();
+    void               emitAll();
+    void               onAppActive();
 
-    QThread    m_thread;
-    SshWorker* m_worker = nullptr;
-
-    bool         m_connected = false;
-    int          m_pending   = 0;
-    QVariantList m_messages;
-    QVariantList m_sessions;
-    QString      m_current;
-    double       m_lastCost = 0.0;
-    QString      m_token;
-    QString      m_dataDir;
-
-    QString m_host, m_user, m_keyPath, m_remoteHost, m_tokenPath;
-    int     m_sshPort = 22, m_remotePort = 8765;
+    ProfileStore*                       m_store = nullptr;
+    QString                             m_dataDir;
+    QHash<QString, ProfileConnection*>  m_conns;
+    ProfileConnection*                  m_placeholder = nullptr;  // no profiles yet
+    ProfileConnection*                  m_active = nullptr;
 };

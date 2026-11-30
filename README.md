@@ -61,6 +61,24 @@ See [`PLAN.md`](PLAN.md) for the design, protocol, and phase roadmap.
    journalctl -u remclaude -f   # watch it live
    ```
 
+   **Several servers on one host** (e.g. separate projects or tokens): use
+   the templated unit `remclaude@.service`. It reads
+   `/etc/remclaude/<instance>.json`:
+
+   ```sh
+   sudo cp remclaude@.service /etc/systemd/system/
+   sudo mkdir -p /etc/remclaude
+   sudo cp config.json /etc/remclaude/work.json      # edit: port, token, paths
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now remclaude@work remclaude@personal
+   ```
+
+   Give each instance its own `port`, `token`, `registry_path`, `log_path`,
+   **and** `project_workdir`. Instances that share a workdir share
+   Claude's transcript folder, so one instance's age-based eviction could
+   delete the other's transcripts. In the GUI, each instance is its own
+   profile: the same SSH host, a different server port and token.
+
 ### Client host (the other machine on the VPN)
 
 The client only talks to the socket — it doesn't need `claude` installed
@@ -129,35 +147,62 @@ protocol below. The server code does not change.
    libssh2 1.11.1 is fetched and built statically by CMake (needs network on
    the first configure).
 
-3. **Put the private key and token in the app data folder**
-   (`~/.local/share/remclaude/` by default; the Settings screen shows the
-   path and whether each file is found):
+3. **Run** `gui/build/desktop/remclaude_gui` and create a **profile**
+   (⋮ → Create a profile). A profile is one remclaude server and the
+   credentials to reach it: SSH host, port, user, and key, plus the
+   server's address and port behind the tunnel and its token file. Press
+   *Create profile*, and the editor then shows that profile's own folder,
+   `~/.local/share/remclaude/profiles/<id>/`.
+
+4. **Put the private key and token in that folder** (the editor shows
+   whether each file is found, and has a *Copy* button for the path):
 
    ```sh
-   mkdir -p ~/.local/share/remclaude
-   cp ~/.ssh/id_ed25519_remclaude ~/.local/share/remclaude/id_ed25519
-   chmod 600 ~/.local/share/remclaude/id_ed25519
+   P=~/.local/share/remclaude/profiles/<id>
+   cp ~/.ssh/id_ed25519_remclaude $P/id_ed25519 && chmod 600 $P/id_ed25519
    # token: first line of token.txt (same file the CLI client uses with @token.txt)
-   cp token.txt ~/.local/share/remclaude/token.txt
+   cp token.txt $P/token.txt
    ```
 
    The key must be in OpenSSH format **without a passphrase** (ed25519 or
-   RSA).
+   RSA). Profiles can also point at a shared key anywhere: the paths are
+   editable. Then press *Save and connect*.
 
-4. **Run**: `gui/build/desktop/remclaude_gui`. In ⚙ Settings, enter the
-   server's host/IP, SSH port, and username (the key and token paths are
-   pre-filled), then press **Connect**. Use ☰ to create, pick, or delete
-   sessions. ■ cancels a running prompt on the app side only: the server
-   still finishes it.
+5. **Use it**: ☰ creates, picks, or deletes sessions in the current
+   profile. ■ stops waiting for a running prompt, but the server still
+   finishes it, and the reply shows up in the chat when it's collected.
+
+**Profiles.** Add more under ⋮ → All profiles. Use *Duplicate* for "same
+machine, other port". Tap the profile chip in the header to switch, and
+long-press it to jump back to the previous profile. Every profile you
+have opened **stays connected in the background**: prompts keep running
+on all of them at once, replies land in their own profile's history, and
+an unread badge on the chip shows when another profile has new replies.
+The chip's dot is green when connected, amber while Claude is working or
+a reply is still owed, red after an error, and grey when the profile
+hasn't been opened yet.
+
+**Replies survive dropped connections.** Each prompt carries a request
+id that the server stores the reply under before sending it. If the
+connection dies (Wi-Fi switch, Android killing the app's sockets, the app
+being closed), the app collects the reply after reconnecting, when you
+return to the app, or at its next start. Questions Claude asks you
+arrive the same way: one-shot `claude -p` puts the question in its reply,
+and your answer is the next prompt in that session.
 
 Notes:
 - The server's SSH host key is trusted on first use and stored in
   `<data dir>/known_hosts`. If the key later changes, the app refuses to
   connect and tells you which entry to remove.
 - Chat history is kept **locally**, one JSON file per session in
-  `<data dir>/history/`, because the server has no history command.
-  Deleting a session in the app deletes its local history too.
-- Settings are stored in `~/.config/remclaude/remclaude.conf`.
+  `<data dir>/history/<profile id>/`, because the server has no history
+  command. Deleting a session in the app deletes its local history too.
+  Deleting a profile deletes its history and its `profiles/<id>/` folder,
+  but never touches its sessions on the server.
+- Profiles are stored in `<data dir>/profiles.json`, which holds no
+  secrets: keys and tokens stay in files. When upgrading from the
+  single-connection app, the old settings become a profile named
+  "default", and its history is moved under it automatically.
 
 **Restrict the app's key** on the server to tunnelling only. `restrict`
 on its own still lets the key run commands, so add a forced no-op command:
@@ -165,6 +210,9 @@ on its own still lets the key run commands, so add a forced no-op command:
 ```
 command="/bin/false",restrict,port-forwarding,permitopen="127.0.0.1:8765" ssh-ed25519 AAAA... remclaude-phone
 ```
+
+If one SSH host runs several server instances, list each port:
+`permitopen="127.0.0.1:8765",permitopen="127.0.0.1:8766"`.
 
 #### Android
 
@@ -178,10 +226,13 @@ the exact configure, build, and sign commands. The output is
 ```sh
 adb install -r gui/build-android/remclaude.apk
 # open the app once so its folder exists, then:
-adb push id_ed25519 token.txt /sdcard/Android/data/org.camradeling.remclaude/files/
+# create the profile in the app first (⋮ → Create a profile); its editor
+# shows the folder to push to:
+adb push id_ed25519 token.txt /sdcard/Android/data/org.camradeling.remclaude/files/profiles/<id>/
 ```
 
-In the app: ⋮ → Settings → host/IP + user → Connect. Notes:
+In the app: ⋮ → Create a profile → host/IP + user → *Create profile* →
+push the files → *Save and connect*. Notes:
 - The app's packets must actually reach the server. If the phone runs a
   VPN that captures LAN traffic, either turn it off, let it bypass the
   local network, or put both devices on the same VPN.
@@ -204,10 +255,27 @@ Newline-delimited JSON, one object per line, over a raw TCP socket:
 -> {"token":"...","cmd":"delete","name":"..."}
 <- {"ok":true}
 
--> {"token":"...","cmd":"prompt","name":"...","text":"..."}
+-> {"token":"...","cmd":"prompt","name":"...","text":"...","req_id":"..."}
 <- {"ok":true,"result":"...","is_error":false,"cost_usd":0.01}
 <- {"ok":false,"error":"..."}   (any command, on failure)
+
+-> {"token":"...","cmd":"results"}
+<- {"ok":true,"results":[{"req_id":"...","session":"...","state":"pending"|"done",
+                          "started":"...","finished":"...","response":{...}}]}
+
+-> {"token":"...","cmd":"ack","req_ids":["...", ...]}
+<- {"ok":true}
 ```
+
+`req_id` is optional. With it, the server stores the prompt's response in
+its result store (`results_path`, default `<registry_path>.results.json`)
+**before** sending it, so a client whose connection died can fetch it
+later with `results` and drop it with `ack`. Sending the same `req_id`
+again doesn't re-run the prompt: it returns the stored response, or
+`request is still running`. Uncollected results expire after
+`results_max_age_hours` (default 72). Prompts cut off by a server restart
+are marked done with an error. Deleting a session drops its stored
+results.
 
 ## Security model
 

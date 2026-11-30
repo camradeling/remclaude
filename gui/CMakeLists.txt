@@ -36,11 +36,18 @@ set(REMCLAUDE_CORE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/core/SshWorker.h
     ${CMAKE_CURRENT_SOURCE_DIR}/core/RemoteSession.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core/RemoteSession.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/ProfileConnection.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/ProfileConnection.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/ProfileStore.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/ProfileStore.h
 )
 set(REMCLAUDE_QML_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/qml/ChatScreen.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/qml/SessionsScreen.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/qml/SettingsScreen.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/qml/ProfilesScreen.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/qml/ProfileEditor.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/qml/status.js
     ${CMAKE_CURRENT_SOURCE_DIR}/qml/Icon.qml
 )
 

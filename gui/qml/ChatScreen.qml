@@ -1,6 +1,7 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
+import "status.js" as StatusUtil
 
 ApplicationWindow {
     id: root
@@ -17,6 +18,7 @@ ApplicationWindow {
     readonly property color textPrimary:"#e0e0e0"
     readonly property color textDim:    "#888899"
     readonly property color accent:     "#7b9ac4"
+    readonly property color errBubble:  "#5a2e2e"
 
     readonly property bool canSend: remote.connected && remote.currentSession !== "" && !remote.busy
 
@@ -25,8 +27,8 @@ ApplicationWindow {
     // Avoid Connections targeting a C++ context property (noisy Qt 6.2 warning).
     Component.onCompleted: {
         remote.errorOccurred.connect(function(msg) { toast.show(msg) })
-        if (remote.host === "" || remote.user === "")
-            settingsDrawer.open()
+        if (profiles.count === 0)
+            openSettings("editor", "")
     }
 
     ColumnLayout {
@@ -45,11 +47,6 @@ ApplicationWindow {
 
                 HeaderButton { kind: "menu"; onClicked: sessionsDrawer.open() }
 
-                Rectangle {
-                    width: 10; height: 10; radius: 5
-                    color: remote.connected ? "#7abf7a" : "#b05050"
-                }
-
                 Label {
                     text: remote.currentSession !== "" ? remote.currentSession : "remclaude"
                     font.pixelSize: 18
@@ -59,11 +56,53 @@ ApplicationWindow {
                     Layout.fillWidth: true
                 }
 
-                Label {
+                // Profile chip: tap = switcher, long-press = jump to the previous profile.
+                Rectangle {
+                    id: chip
+                    visible: profiles.count > 0
+                    readonly property var st: StatusUtil.stateOf(remote.profileStates, profiles.currentId)
+                    Layout.maximumWidth: root.width * 0.38
+                    implicitWidth: chipRow.implicitWidth + 20
+                    implicitHeight: 32
+                    radius: 16
+                    color: chipMouse.pressed ? "#3a3a55" : "#33334a"
+                    border.color: "#44445a"
+
+                    RowLayout {
+                        id: chipRow
+                        anchors { fill: parent; leftMargin: 10; rightMargin: 10 }
+                        spacing: 6
+                        Rectangle { width: 9; height: 9; radius: 4.5; color: StatusUtil.dotColor(chip.st) }
+                        Label {
+                            text: profiles.current.name || ""
+                            color: root.textPrimary
+                            font.pixelSize: 13
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: root.width * 0.38 - 50
+                        }
+                    }
+                    // Unread replies waiting in other profiles.
+                    Rectangle {
+                        visible: remote.otherUnread > 0
+                        anchors { right: parent.right; top: parent.top; margins: -3 }
+                        width: Math.max(16, otherBadge.implicitWidth + 8); height: 16; radius: 8
+                        color: root.accent
+                        Label { id: otherBadge; anchors.centerIn: parent; text: remote.otherUnread
+                                color: root.bg; font.pixelSize: 10; font.bold: true }
+                    }
+                    MouseArea {
+                        id: chipMouse
+                        anchors.fill: parent
+                        onClicked: switcher.open()
+                        onPressAndHold: profiles.switchToPrevious()
+                    }
+                }
+
+                BusyIndicator {
                     visible: remote.busy
-                    text: "Claude is working…"
-                    color: root.textDim
-                    font.pixelSize: 13
+                    running: remote.busy
+                    implicitWidth: 28; implicitHeight: 28
                 }
 
                 HeaderButton {
@@ -98,6 +137,7 @@ ApplicationWindow {
                 height: bubble.implicitHeight + 4
 
                 readonly property bool isUser: modelData.role === "user"
+                readonly property bool isError: modelData.role === "error"
 
                 Rectangle {
                     id: bubble
@@ -106,7 +146,7 @@ ApplicationWindow {
                     anchors.right: isUser ? parent.right : undefined
                     anchors.left:  isUser ? undefined     : parent.left
                     radius: 12
-                    color: isUser ? root.userBubble : root.aiBubble
+                    color: isUser ? root.userBubble : isError ? root.errBubble : root.aiBubble
 
                     TextEdit {
                         id: bubbleText
@@ -115,8 +155,8 @@ ApplicationWindow {
                             top: parent.top; bottom: parent.bottom
                             margins: 9; leftMargin: 12; rightMargin: 12
                         }
-                        text: modelData.text
-                        textFormat: isUser ? TextEdit.PlainText : TextEdit.MarkdownText
+                        text: isError ? "⚠ " + modelData.text : modelData.text
+                        textFormat: (isUser || isError) ? TextEdit.PlainText : TextEdit.MarkdownText
                         readOnly: true
                         selectByMouse: true
                         selectionColor: root.accent
@@ -133,8 +173,10 @@ ApplicationWindow {
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
                 visible: remote.messages.length === 0
-                text: !remote.connected
-                      ? (remote.busy ? "Connecting…" : "Not connected — open Settings (top right)")
+                text: profiles.count === 0
+                      ? "Create a profile first: ⋮ (top right)"
+                      : !remote.connected
+                      ? (remote.busy ? "Connecting…" : "Not connected — open ⋮ (top right)")
                       : remote.currentSession === ""
                         ? "Open the menu (top left) to pick or create a session"
                         : "Send a prompt to Claude…"
@@ -145,13 +187,18 @@ ApplicationWindow {
 
         // ── Cost line ────────────────────────────────────────────────────────
         Label {
-            visible: remote.lastCost > 0
+            visible: remote.lastCost > 0 || (remote.awaitingReplies && !remote.busy)
             Layout.fillWidth: true
             Layout.leftMargin: 12
             Layout.bottomMargin: 2
-            text: "last prompt: $" + remote.lastCost.toFixed(4)
+            text: (remote.awaitingReplies && !remote.busy
+                   ? "a reply is still owed by the server — it will appear when ready" +
+                     (remote.lastCost > 0 ? "  ·  " : "")
+                   : "") +
+                  (remote.lastCost > 0 ? "last prompt: $" + remote.lastCost.toFixed(4) : "")
             color: root.textDim
             font.pixelSize: 11
+            elide: Text.ElideRight
         }
 
         Rectangle { Layout.fillWidth: true; height: 1; color: root.surface }
@@ -241,6 +288,10 @@ ApplicationWindow {
         SessionsScreen {
             anchors.fill: parent
             onDone: sessionsDrawer.close()
+            onSwitchProfile: {
+                sessionsDrawer.close()
+                switcher.open()
+            }
         }
     }
 
@@ -251,9 +302,135 @@ ApplicationWindow {
         height: root.height
         edge: Qt.RightEdge
 
-        SettingsScreen {
+        onClosed: settingsStack.pop(null)
+
+        StackView {
+            id: settingsStack
             anchors.fill: parent
+            initialItem: settingsPage
+        }
+    }
+
+    Component {
+        id: settingsPage
+        SettingsScreen {
             onDone: settingsDrawer.close()
+            onOpenProfiles: settingsStack.push(profilesPage)
+            onEditProfile: function(profileId) { settingsStack.push(editorPage, { profileId: profileId }) }
+        }
+    }
+    Component {
+        id: profilesPage
+        ProfilesScreen {
+            onDone: settingsStack.depth > 1 ? settingsStack.pop() : settingsDrawer.close()
+            onEdit: function(profileId) { settingsStack.push(editorPage, { profileId: profileId }) }
+        }
+    }
+    Component {
+        id: editorPage
+        ProfileEditor {
+            onDone: settingsStack.depth > 1 ? settingsStack.pop() : settingsDrawer.close()
+        }
+    }
+
+    // page: "settings" | "profiles" | "editor"
+    function openSettings(page, profileId) {
+        settingsStack.pop(null)
+        if (page === "profiles") settingsStack.push(profilesPage)
+        else if (page === "editor") settingsStack.push(editorPage, { profileId: profileId })
+        settingsDrawer.open()
+    }
+
+    // ── Profile switcher ─────────────────────────────────────────────────────
+    Popup {
+        id: switcher
+        x: Math.max(8, root.width - width - 8)
+        y: 56
+        width: Math.min(340, root.width - 16)
+        padding: 8
+        modal: true
+        background: Rectangle { radius: 10; color: root.surface; border.color: "#44445a" }
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 4
+
+            Repeater {
+                model: profiles.profiles
+                delegate: Rectangle {
+                    readonly property bool isCurrent: modelData.id === profiles.currentId
+                    readonly property var st: StatusUtil.stateOf(remote.profileStates, modelData.id)
+                    Layout.fillWidth: true
+                    height: 48
+                    radius: 8
+                    color: isCurrent ? "#34345a" : (rowMouse.pressed ? "#33334a" : "transparent")
+
+                    MouseArea {
+                        id: rowMouse
+                        anchors.fill: parent
+                        onClicked: {
+                            profiles.setCurrent(modelData.id)
+                            switcher.close()
+                        }
+                    }
+                    RowLayout {
+                        anchors { fill: parent; leftMargin: 10; rightMargin: 10 }
+                        spacing: 10
+                        Rectangle { width: 10; height: 10; radius: 5; color: StatusUtil.dotColor(st) }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            Label {
+                                text: modelData.name
+                                color: root.textPrimary
+                                font.pixelSize: 14
+                                font.bold: isCurrent
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                            Label {
+                                text: StatusUtil.describe(st)
+                                color: root.textDim
+                                font.pixelSize: 11
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                        }
+                        Rectangle {
+                            visible: st.unread > 0
+                            width: Math.max(20, unreadText.implicitWidth + 10); height: 20; radius: 10
+                            color: root.accent
+                            Label { id: unreadText; anchors.centerIn: parent; text: st.unread
+                                    color: root.bg; font.pixelSize: 11; font.bold: true }
+                        }
+                    }
+                }
+            }
+
+            Label {
+                visible: profiles.previousId !== ""
+                Layout.fillWidth: true
+                Layout.margins: 6
+                wrapMode: Text.WordWrap
+                text: "Tip: long-press the profile name in the header to jump back to “" +
+                      (profiles.profile(profiles.previousId).name || "") + "”."
+                color: root.textDim
+                font.pixelSize: 11
+            }
+
+            Rectangle { Layout.fillWidth: true; height: 1; color: "#44445a" }
+
+            Button {
+                Layout.fillWidth: true
+                flat: true
+                onClicked: {
+                    switcher.close()
+                    root.openSettings("profiles", "")
+                }
+                contentItem: Label { text: "Manage profiles…"; color: root.accent; font.pixelSize: 14
+                                     horizontalAlignment: Text.AlignHCenter }
+                background: Rectangle { color: "transparent" }
+            }
         }
     }
 

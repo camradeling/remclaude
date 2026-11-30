@@ -1,6 +1,7 @@
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include "ProfileStore.h"
 #include "RemoteSession.h"
 
 int main(int argc, char* argv[])
@@ -19,10 +20,12 @@ int main(int argc, char* argv[])
     app.setApplicationName("remclaude");
     app.setApplicationVersion("0.1.0");
 
-    RemoteSession remote;
+    ProfileStore  profiles(RemoteSession::resolveDataDir());
+    RemoteSession remote(&profiles);
 
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty("remote", &remote);
+    engine.rootContext()->setContextProperty("profiles", &profiles);
 
     engine.load(QUrl(QStringLiteral("qrc:/qml/ChatScreen.qml")));
     if (engine.rootObjects().isEmpty())

@@ -8,9 +8,20 @@
 //   <- {"ok":true,"name":"...","id":"..."}
 //   -> {"token":"...","cmd":"delete","name":"..."}
 //   <- {"ok":true}
-//   -> {"token":"...","cmd":"prompt","name":"...","text":"..."}
+//   -> {"token":"...","cmd":"prompt","name":"...","text":"...","req_id":"..."}
 //   <- {"ok":true,"result":"...","is_error":false,"cost_usd":0.01}
 //   <- {"ok":false,"error":"..."}   (any command, on failure)
+//   -> {"token":"...","cmd":"results"}
+//   <- {"ok":true,"results":[{"req_id":...,"session":...,"state":"pending"|"done",
+//                             "started":...,"finished":...,"response":{...}}]}
+//   -> {"token":"...","cmd":"ack","req_ids":["...", ...]}
+//   <- {"ok":true}
+//
+// "req_id" on prompt is optional. With it, the response is stored in the
+// result store *before* it is sent, so a client whose connection died while
+// Claude was working can collect it later with "results" and drop it with
+// "ack". A repeated prompt with a req_id the store already knows is not run
+// again: it returns the stored response, or an error while still pending.
 //
 // Usage: server <config.json>
 // See config.example.json for all fields.
@@ -63,6 +74,8 @@ struct Config {
     size_t max_line_bytes = 1 << 20;  // 1 MiB
     int session_max_age_days = 0;     // 0 disables age-based eviction
     int max_sessions = 0;             // 0 disables the cap
+    std::string results_path;         // empty = <registry_path>.results.json
+    int results_max_age_hours = 72;   // uncollected results older than this are dropped
 };
 
 Config g_cfg;
@@ -354,6 +367,137 @@ private:
     std::mutex mtx_;
 };
 
+// Holds prompt responses keyed by client-chosen req_id until the client
+// acknowledges them, so a reply survives the client's connection dying
+// while Claude was still working. Persisted as one JSON file, rewritten
+// atomically (tmp + rename) on every change.
+class ResultStore {
+public:
+    explicit ResultStore(std::string path) : path_(std::move(path)) {
+        load();
+        // Anything still pending was cut off by a server restart; its claude
+        // process is gone, so close it out with an error the client can show.
+        bool changed = false;
+        for (auto& [id, e] : entries_) {
+            if (e.value("state", "") == "pending") {
+                e["state"] = "done";
+                e["finished"] = now_iso();
+                e["response"] = {{"ok", false}, {"error", "server restarted while the prompt was running"}};
+                changed = true;
+            }
+        }
+        if (changed) save();
+    }
+
+    // Returns false (and fills existing) if req_id is already known.
+    bool begin(const std::string& req_id, const std::string& session, json& existing) {
+        std::lock_guard<std::mutex> lk(mtx_);
+        auto it = entries_.find(req_id);
+        if (it != entries_.end()) {
+            existing = it->second;
+            return false;
+        }
+        entries_[req_id] = {{"req_id", req_id}, {"session", session}, {"state", "pending"}, {"started", now_iso()}};
+        save();
+        return true;
+    }
+
+    void finish(const std::string& req_id, const json& response) {
+        std::lock_guard<std::mutex> lk(mtx_);
+        auto it = entries_.find(req_id);
+        if (it == entries_.end()) return;  // session deleted meanwhile
+        it->second["state"] = "done";
+        it->second["finished"] = now_iso();
+        it->second["response"] = response;
+        save();
+    }
+
+    json all(int max_age_hours) {
+        std::lock_guard<std::mutex> lk(mtx_);
+        expire_locked(max_age_hours);
+        json arr = json::array();
+        for (auto& [id, e] : entries_) arr.push_back(e);
+        return arr;
+    }
+
+    void ack(const std::vector<std::string>& ids) {
+        std::lock_guard<std::mutex> lk(mtx_);
+        bool changed = false;
+        for (auto& id : ids) changed |= entries_.erase(id) > 0;
+        if (changed) save();
+    }
+
+    void remove_session(const std::string& session) {
+        std::lock_guard<std::mutex> lk(mtx_);
+        bool changed = false;
+        for (auto it = entries_.begin(); it != entries_.end();) {
+            if (it->second.value("session", "") == session) {
+                it = entries_.erase(it);
+                changed = true;
+            } else {
+                ++it;
+            }
+        }
+        if (changed) save();
+    }
+
+    void expire(int max_age_hours) {
+        std::lock_guard<std::mutex> lk(mtx_);
+        expire_locked(max_age_hours);
+    }
+
+private:
+    void expire_locked(int max_age_hours) {
+        if (max_age_hours <= 0) return;
+        long long cutoff = static_cast<long long>(std::time(nullptr)) - static_cast<long long>(max_age_hours) * 3600;
+        bool changed = false;
+        for (auto it = entries_.begin(); it != entries_.end();) {
+            const json& e = it->second;
+            long long fin = e.value("state", "") == "done" ? parse_iso_to_epoch(e.value("finished", "")) : -1;
+            if (fin >= 0 && fin < cutoff) {
+                it = entries_.erase(it);
+                changed = true;
+            } else {
+                ++it;
+            }
+        }
+        if (changed) save();
+    }
+
+    void load() {
+        std::ifstream f(path_);
+        if (!f) return;
+        json j;
+        try {
+            f >> j;
+        } catch (...) {
+            return;
+        }
+        if (!j.is_array()) return;
+        for (auto& e : j)
+            if (e.is_object() && e.contains("req_id")) entries_[e.value("req_id", "")] = e;
+    }
+
+    void save() {
+        json j = json::array();
+        for (auto& [id, e] : entries_) j.push_back(e);
+        const std::string tmp = path_ + ".tmp";
+        {
+            std::ofstream f(tmp, std::ios::trunc);
+            f << j.dump(2);
+            if (!f) return;
+        }
+        std::error_code ec;
+        fs::rename(tmp, path_, ec);
+    }
+
+    std::string path_;
+    std::map<std::string, json> entries_;
+    std::mutex mtx_;
+};
+
+ResultStore* g_results = nullptr;
+
 // Serializes concurrent prompts against the *same* session id, so two
 // overlapping requests can't race on the same transcript file.
 std::mutex g_locks_mtx;
@@ -387,6 +531,20 @@ json handle_delete(Registry& reg, const std::string& name) {
     if (!reg.remove(name, id)) return {{"ok", false}, {"error", "no such session"}};
     std::error_code ec;
     fs::remove(transcript_path(id), ec);
+    g_results->remove_session(name);
+    return {{"ok", true}};
+}
+
+json handle_results() {
+    return {{"ok", true}, {"results", g_results->all(g_cfg.results_max_age_hours)}};
+}
+
+json handle_ack(const json& req) {
+    std::vector<std::string> ids;
+    if (req.contains("req_ids") && req["req_ids"].is_array())
+        for (auto& v : req["req_ids"])
+            if (v.is_string()) ids.push_back(v.get<std::string>());
+    g_results->ack(ids);
     return {{"ok", true}};
 }
 
@@ -497,9 +655,30 @@ void handle_client(int fd, Registry* reg, std::string peer, std::atomic<int>* ac
                 resp = handle_create(*reg, name);
             } else if (cmd == "delete") {
                 resp = handle_delete(*reg, name);
+            } else if (cmd == "results") {
+                resp = handle_results();
+            } else if (cmd == "ack") {
+                resp = handle_ack(req);
             } else if (cmd == "prompt") {
                 std::string text = req.value("text", "");
-                resp = handle_prompt(*reg, name, text);
+                std::string req_id = req.contains("req_id") && req["req_id"].is_string()
+                                         ? req["req_id"].get<std::string>() : "";
+                if (req_id.size() > 128) {
+                    resp = {{"ok", false}, {"error", "req_id too long"}};
+                } else if (req_id.empty()) {
+                    resp = handle_prompt(*reg, name, text);
+                } else {
+                    json existing;
+                    if (!g_results->begin(req_id, name, existing)) {
+                        resp = existing.value("state", "") == "done"
+                                   ? existing["response"]
+                                   : json{{"ok", false}, {"error", "request is still running"}};
+                    } else {
+                        resp = handle_prompt(*reg, name, text);
+                        // Stored before the send below, so it survives a dead peer.
+                        g_results->finish(req_id, resp);
+                    }
+                }
                 g_logger->log({{"event", "prompt"},
                                 {"peer", peer},
                                 {"session", name},
@@ -547,6 +726,9 @@ bool load_config(const std::string& path, std::string& err) {
     g_cfg.max_line_bytes = j.value("max_line_bytes", g_cfg.max_line_bytes);
     g_cfg.session_max_age_days = j.value("session_max_age_days", g_cfg.session_max_age_days);
     g_cfg.max_sessions = j.value("max_sessions", g_cfg.max_sessions);
+    g_cfg.results_path = j.value("results_path", g_cfg.results_path);
+    if (g_cfg.results_path.empty()) g_cfg.results_path = g_cfg.registry_path + ".results.json";
+    g_cfg.results_max_age_hours = j.value("results_max_age_hours", g_cfg.results_max_age_hours);
     return true;
 }
 
@@ -587,6 +769,9 @@ int main(int argc, char** argv) {
     std::cerr << "Project directory: " << g_project_dir << "\n";
 
     Registry reg(g_cfg.registry_path);
+    ResultStore results(g_cfg.results_path);
+    g_results = &results;
+    results.expire(g_cfg.results_max_age_hours);
 
     if (g_cfg.session_max_age_days > 0) {
         auto evicted = reg.evict_older_than(g_cfg.session_max_age_days);

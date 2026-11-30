@@ -12,5 +12,8 @@
   "max_line_bytes": 1048576,
 
   "session_max_age_days": 30,
-  "max_sessions": 50
+  "max_sessions": 50,
+
+  "results_path": "/var/lib/remclaude/sessions.json.results.json",
+  "results_max_age_hours": 72
 }

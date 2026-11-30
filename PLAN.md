@@ -117,6 +117,271 @@ Planned shape when this phase is picked up:
   per-client auth is judged sufficient on its own) or kept as defense in
   depth.
 
+### Phase 4 — Connection profiles in the GUI (implemented, desktop-tested; Android test pending)
+
+**Implementation status (2026-11-24)**: everything below is implemented.
+It was tested headless against two real `server` instances (using a fake
+`claude`) behind two throwaway sshds. The tests covered migration,
+background prompts with unread counts, reply recovery after a killed
+connection and after an app restart, closing out a lost prompt, and
+deleting a profile. The QML screens were checked offscreen at phone
+size. Still to do: an APK build and a test on the phone. Where the build
+differs from the design text below, it is noted *[as built]*.
+
+**Goal**: the app holds several named *profiles*. Each one points at one
+remclaude server, with its own credentials. Switching profile switches the
+app to that server's set of saved sessions and to the local chat history
+kept for that profile. The servers can be on different machines, or on one
+machine as several instances on different ports.
+
+#### What a profile is
+
+| Field        | Meaning                                                       |
+|--------------|---------------------------------------------------------------|
+| `id`         | random UUID, never shown; keys all per-profile storage       |
+| `name`       | user-visible label, e.g. "home", "work-box :8766"             |
+| `host`, `sshPort`, `user`, `keyPath` | SSH leg (as in the current settings)  |
+| `remoteHost`, `remotePort` | remclaude server address as seen from the SSH host |
+| `tokenPath`  | file whose first line is that server's token                 |
+| `lastSession`| session to reopen when switching back to this profile        |
+
+- *Different machines*: different `host`, plus a key and user per profile.
+- *Same machine, different ports*: same `host`/`user`/key, different
+  `remotePort` and token. The SSH tunnel already forwards to any
+  `remoteHost:remotePort`, so the transport needs no changes.
+- Two profiles that point at the same server and port see the same
+  server-side sessions. Their local chat history stays separate, because
+  history is keyed by profile `id`. That's allowed, but not something to
+  optimise for.
+
+#### Storage (client side)
+
+```
+<dataDir>/
+  profiles.json            # {"current": "<id>", "profiles": [ {...}, ... ]}
+  known_hosts              # stays shared: TOFU entries are keyed by host:port
+  profiles/<id>/id_ed25519 # default key location for a new profile
+  profiles/<id>/token.txt  # default token location for a new profile
+  history/<id>/<session>.json
+```
+
+- Use `profiles.json` (written with `QSaveFile`) instead of `QSettings`
+  arrays. It is easier to inspect or `adb pull`, and it moves cleanly
+  between desktop and Android.
+- `keyPath` and `tokenPath` stay editable, so profiles can share one key
+  file. New profiles default to their own `profiles/<id>/` folder, so on
+  Android you `adb push` the files to
+  `/sdcard/Android/data/<pkg>/files/profiles/<id>/`. The editor shows that
+  exact path, and offers a copy button.
+- Secrets stay files, not values in `profiles.json`. That keeps
+  `profiles.json` free of secrets, so it is safe to show or pull.
+
+**Migration** (one-time, on the first start with no `profiles.json`): if
+the old `conn/*` QSettings keys exist, create a profile named "default" from
+them, keeping the existing key and token paths. Move `history/*.json` into
+`history/<id>/` and copy `ui/lastSession` into the profile. Then delete the
+old keys. On a fresh install, start with no profiles and open the
+"new profile" editor.
+
+#### Client architecture
+
+- **New `ProfileStore`** (`gui/core/ProfileStore.{h,cpp}`, QML context
+  property `profiles`). It does load/save, migration, and CRUD:
+  `profiles` (QVariantList for the list view), `currentId`, `current`
+  (QVariantMap), `create(name) → id`, `update(id, map)`,
+  `duplicate(id)`, `remove(id)`, `setCurrent(id)`, `profileDir(id)`.
+  `remove()` deletes `history/<id>/` and `pending/<id>.json`. *[as built]*
+  It deletes the whole `profiles/<id>/` folder, including a key/token you
+  pushed there, and the confirmation dialog says so. It never touches
+  server-side sessions.
+- **Background connections, one per profile.** Each profile keeps its own
+  live connection. Switching profiles only changes which one the UI
+  shows, so switching back and forth is instant and drops nothing.
+  - **`ProfileConnection`** (new; most of today's `RemoteSession` moves
+    here): one per profile, each with its own `SshWorker` on its own
+    `QThread`. It holds that profile's `connected`, `busy`, `sessions`,
+    `currentSession`, `messages`, `lastCost`, token, and per-profile
+    `historyPath()`. Its config comes from `ProfileStore`. Its
+    `lastSession` lives in the profile.
+  - **`RemoteSession`** (still the QML `remote` context property) becomes
+    a thin façade. It holds a map `id → ProfileConnection*`, forwards
+    every existing property and invokable to the *active* connection, and
+    re-emits all change signals when the active profile changes. This
+    keeps the current QML (`remote.messages`, `remote.sendMessage(...)`,
+    …) working unchanged. It also exposes `remote.profileStates`, a list
+    of `{id, connected, busy, unread}` for the switcher.
+  - **When connections open**: a profile connects the first time it is
+    made active, or at app start for the last active profile. It then
+    stays connected, with SSH keepalives, until you disconnect it, edit
+    it, or delete it. *[as built]* The optional idle timeout was not
+    implemented (it would have defaulted to off anyway), so add it only if
+    open connections turn out to cost something. A 60 s heartbeat (a
+    silent `results` call) keeps each open profile's status dot honest.
+    Switch-time and resume-time session refreshes are silent too: they
+    never mark the profile busy. Profiles you never open cost nothing.
+  - **Replies for background profiles** arrive in their own
+    `ProfileConnection` and go into that profile's history, exactly as
+    today's "user switched sessions while waiting" path does. That
+    profile's `unread` count goes up, and switching to it clears the
+    count. You can have prompts running on several profiles at once.
+  - **Editing a profile** that is connected: Save asks first if that
+    profile is busy, then tears the connection down and reconnects with
+    the new config. **Deleting** one aborts and destroys its
+    `ProfileConnection` before removing any files.
+  - **Errors** from a background profile don't show a toast over another
+    profile's chat. They mark that profile's dot red in the switcher, and
+    the message appears when you switch to it.
+- **Switching profile** (`ProfileStore::setCurrent` → `RemoteSession`
+  changes its active pointer): nothing is aborted or cleared. The façade
+  re-emits its signals, so the chat, session list, and header redraw from
+  the new profile's state. If that profile has no connection yet and its
+  config is complete, it connects now.
+- **Android lifecycle**: when the app is backgrounded or the phone
+  sleeps, Android may kill the sockets. Each `SshWorker` already
+  reconnects lazily on its next request. On `ApplicationActive`, the
+  façade also tells every open connection to check itself and reconnect
+  if needed, and refreshes the active profile's sessions. A prompt that
+  was in flight when a socket died fails with an error. Claude still
+  finishes it on the server, and the turn is in the server transcript.
+  A foreground service, so replies arrive while the app is closed, is
+  out of scope for this phase.
+- **Cost**: one thread and one SSH session per *opened* profile. That is
+  fine for the handful of profiles expected here. No pooling is planned.
+
+#### UI (shared QML: Android first, desktop gets it too)
+
+- **Header**: next to the session title, a small *profile chip* (the
+  profile name plus a status dot for the connection). It gets a badge
+  when *other* profiles have unread replies. Tap it to open the profile
+  switcher. Each switcher row shows a status dot (connected / busy /
+  error / not opened) and an unread count.
+- **Quick back-and-forth**: a "previous profile" action jumps to the
+  last profile you used, like Alt-Tab. *[as built]* This is a long-press
+  on the profile chip, and the switcher shows a tip naming the profile it
+  will jump to. Tap-twice and swipe were dropped: tap already opens the
+  switcher, and a header swipe would fight the drawers' edge swipes.
+- **Sessions drawer (left)**: a profile row at the top (current name ▾).
+  Tap it for a popup list of profiles with radio selection, plus
+  "Manage profiles…". Under it is the session list, which already belongs
+  to the current profile.
+- **Profiles screen** (new `ProfilesScreen.qml`, reached from the switcher
+  and from Settings): one row per profile (`name`, `user@host:sshPort →
+  remotePort`, plus a dot for active/connected). Tap a row to switch.
+  Long-press or ⋮ gives Edit, Duplicate, and Delete (delete asks for
+  confirmation). A "+ New profile" button sits at the bottom.
+  Duplicate is the quick way to add "same machine, other port": it copies
+  all fields and clears the token path to the new profile's folder.
+- **Profile editor**: the current `SettingsScreen` fields plus `Name`.
+  It edits whichever profile was chosen, not always the current one, and
+  only writes on Save. It keeps the key/token "found / not found"
+  indicators and shows that profile's own data folder. The Connect button
+  appears only when editing the current profile.
+- **Settings drawer (right)**: becomes "current profile" (name, status,
+  Connect, Disconnect, Edit profile) plus app-level items ("Manage
+  profiles", "Clear local history of this session").
+- **First run**: if there are no profiles, the app opens the new-profile
+  editor instead of the empty settings drawer.
+
+#### Server side: reply store (recovering replies after a dropped connection)
+
+Today the server always runs a prompt to completion. `claude` is never
+killed on disconnect, `SIGPIPE` is ignored, and the turn is saved in the
+session transcript. But if the client connection is gone, the server sends
+the reply into a dead socket and then throws it away. There is no way to
+ask for it again. Fix it with a reply store that is compatible with old
+clients:
+
+- **Request IDs**: `prompt` takes an optional `"req_id"` (client-generated
+  UUID). If there is no `req_id`, behaviour is exactly as today.
+- **Store before send**: when a prompt with a `req_id` starts, the server
+  records `{req_id, session, state:"pending", started}`. When it finishes,
+  it writes the whole response object (`ok/result/is_error/cost_usd` or
+  `ok:false/error`) to that entry, *then* tries to send it. The store is
+  one JSON file next to the registry, `results_path`, defaulting to
+  `<registry_path>.results.json`. It is written atomically, and a mutex
+  protects it.
+- **New commands**:
+  - `{"cmd":"results"}` → `{"ok":true,"results":[{"req_id":...,"session":...,
+    "state":"pending"|"done","response":{...}}]}`, covering every entry.
+  - `{"cmd":"ack","req_ids":[...]}` → deletes those entries.
+- **Expiry**: entries that are finished but never collected are deleted
+  after `results_max_age_hours` (default 72). This is checked at startup
+  and on every `results` call. `pending` entries left over from a server
+  restart are marked `done` with `ok:false, error:"server restarted while
+  the prompt was running"`.
+- **Deleting a session** also deletes its stored results.
+- **Client side** (`ProfileConnection`): every prompt gets a `req_id`,
+  which is saved to `<dataDir>/pending/<profileId>.json` before it is
+  sent. When a reply arrives normally, the entry is removed and `ack`
+  is sent. After any (re)connect, on app resume, and at startup, the
+  client sends `results`. Every `done` entry whose `req_id` it is waiting
+  for goes into that session's local history, raises the profile's
+  unread count, and is acked. *[as built]* Entries the client doesn't
+  recognise are **left alone**, not imported. Another device (desktop
+  and phone on the same server) or another profile pointing at the same
+  server owns them, and importing them would steal those replies. The
+  store's expiry cleans up anything nobody collects. `pending` entries
+  keep a "reply still owed" line under the chat, and the client polls
+  every 15 s until they finish. A prompt the client is waiting on that
+  the server has no record of is closed out with an error bubble in the
+  chat instead of being waited on forever. Prompt errors (and recovered
+  replies that failed) are now saved in history as red `error` bubbles,
+  not just shown as toasts.
+- **Questions Claude asks you**: with `--dangerously-skip-permissions`
+  there are no permission prompts. When Claude needs input, it ends the
+  turn with the question in the reply text and the process exits, so
+  nothing on the server is left waiting. The reply store delivers that
+  question like any other reply. Your answer is the next `prompt`, which
+  runs `--resume <uuid>` with the full transcript, so the session
+  continues from the same point. *Verified 2026-11-24 with Claude Code
+  2.1.331*: under `claude -p`, Claude looked for `AskUserQuestion`, found
+  it unavailable, and put the question in `result` (`is_error:false`, no
+  permission denials). It said it would wait for the answer.
+
+#### Server side: several instances on one host
+
+Nothing in the protocol changes for this. To run several instances on one
+host cleanly:
+- Add a templated unit `remclaude@.service` that uses
+  `ExecStart=.../server /etc/remclaude/%i.json`, so you run
+  `systemctl enable --now remclaude@work remclaude@personal`.
+  Keep `remclaude.service` for single-instance setups.
+- README: each instance needs its own `port`, `token`, `registry_path`,
+  and `log_path`. Give each its own `project_workdir` too. Instances
+  sharing a workdir would share Claude's project transcript bucket, so
+  one instance's eviction could delete another instance's transcripts.
+
+#### Build order
+
+1. `ProfileStore` plus migration, with a small desktop test harness: old
+   QSettings → `profiles.json` and history move.
+2. Split `RemoteSession` into `ProfileConnection` (one per profile, own
+   worker thread, profile-backed config, per-profile history) and the
+   `RemoteSession` façade (active pointer, signal re-emission,
+   `profileStates`, unread counts, app-resume reconnect).
+3. QML: profile chip, switcher in the sessions drawer, `ProfilesScreen`,
+   editor, slimmed Settings drawer.
+4. Server: `remclaude@.service` and README notes.
+5. Desktop checkpoint, then Android APK (`buildapk`) and a phone test.
+
+#### Test plan
+
+- Two mock NDJSON servers on different ports behind one throwaway
+  user-level sshd (the same setup as the Phase A/B tests), plus a second
+  sshd on another port acting as a "different machine" with a different
+  key and user.
+- Check: session lists differ per profile. `lastSession` is restored per
+  profile. History files stay separate. Start a prompt on profile A
+  (slow mock server), switch to B, and prompt there too. A's reply lands
+  in A's history and raises A's unread badge, without disturbing B's
+  chat. Switching back is instant, with no reconnect. Killing A's sshd
+  marks A red without affecting B. Delete removes only that profile's
+  local data. Migration from a 4ef9f9d-era install keeps the existing history.
+  A wrong token or key in one profile doesn't affect the others.
+- On the phone: create a second profile with `adb push` credentials,
+  switch back and forth, kill and restart the app, and confirm it reopens
+  on the last profile and session.
+
 ## Non-goals (for now)
 
 - Multi-user / multi-tenant support.

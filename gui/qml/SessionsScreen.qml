@@ -5,6 +5,7 @@ import QtQuick.Layouts 1.15
 Item {
     id: screen
     signal done()
+    signal switchProfile()
 
     readonly property color bg:          "#1e1e2e"
     readonly property color surface:     "#2a2a3e"
@@ -40,6 +41,29 @@ Item {
                     verticalAlignment: Text.AlignVCenter
                 }
                 background: Rectangle { color: "transparent" }
+            }
+        }
+
+        // ── Profile these sessions belong to ─────────────────────────────────
+        Rectangle {
+            visible: profiles.count > 0
+            Layout.fillWidth: true
+            height: 40
+            radius: 8
+            color: profMouse.pressed ? "#34345a" : surface
+            MouseArea { id: profMouse; anchors.fill: parent; onClicked: screen.switchProfile() }
+            RowLayout {
+                anchors { fill: parent; leftMargin: 12; rightMargin: 12 }
+                Label { text: "Profile:"; color: textDim; font.pixelSize: 13 }
+                Label {
+                    text: profiles.current.name || ""
+                    color: textPrimary
+                    font.pixelSize: 14
+                    font.bold: true
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                }
+                Label { text: "switch"; color: accent; font.pixelSize: 12 }
             }
         }
 
