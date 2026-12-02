@@ -3,7 +3,7 @@ CXXFLAGS = -O2 -std=c++17 -Wall -Wextra -pthread
 
 all: server client
 
-server: server.cpp
+server: server.cpp codex_backend.h
 	$(CXX) $(CXXFLAGS) -o server server.cpp
 
 client: client.cpp

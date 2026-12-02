@@ -374,9 +374,9 @@ void ProfileConnection::onFailed(const QString& tag, const QString& error)
         const QString reqId = tag.mid(7);
         m_inflight.remove(reqId);
         if (m_serverHasResults) {
-            // Claude keeps working on the server; the stored reply is fetched later.
+            // The prompt keeps running on the server; the stored reply is fetched later.
             reportError(error == QLatin1String("cancelled")
-                            ? QStringLiteral("Stopped waiting. Claude still finishes on the server; "
+                            ? QStringLiteral("Stopped waiting. The prompt will finish on the server, and "
                                              "the reply will show up here.")
                             : error + QStringLiteral(" — the reply will be collected when the "
                                                      "connection is back"));
@@ -402,7 +402,7 @@ void ProfileConnection::deliver(const QString& session, const QJsonObject& resp,
         m_lastCost = resp.value("cost_usd").toDouble();
         emit lastCostChanged();
         if (resp.value("is_error").toBool())
-            reportError(QStringLiteral("Claude reported an error for this prompt"));
+            reportError(QStringLiteral("The server reported an error for this prompt"));
     } else {
         const QString err = resp.value("error").toString(QStringLiteral("server error"));
         msg["role"] = QStringLiteral("error");

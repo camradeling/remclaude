@@ -179,7 +179,7 @@ ApplicationWindow {
                       ? (remote.busy ? "Connecting…" : "Not connected — open ⋮ (top right)")
                       : remote.currentSession === ""
                         ? "Open the menu (top left) to pick or create a session"
-                        : "Send a prompt to Claude…"
+                        : "Send a prompt…"
                 color: root.textDim
                 font.pixelSize: 14
             }
@@ -216,8 +216,8 @@ ApplicationWindow {
                 TextField {
                     id: inputField
                     Layout.fillWidth: true
-                    placeholderText: root.canSend ? "Prompt for Claude…"
-                                   : remote.busy  ? "Waiting for Claude…"
+                    placeholderText: root.canSend ? "Enter a prompt…"
+                                   : remote.busy  ? "Waiting for a reply…"
                                    : "Connect and pick a session first"
                     enabled: root.canSend
                     color: root.textPrimary

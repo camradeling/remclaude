@@ -255,8 +255,8 @@ Item {
         contentItem: Label {
             wrapMode: Text.WordWrap
             textFormat: Text.StyledText
-            text: "<b>Reconnect this profile?</b><br><br>A prompt is still running. Claude " +
-                  "finishes it on the server and the reply is collected after reconnecting."
+            text: "<b>Reconnect this profile?</b><br><br>A prompt is still running. It " +
+                  "will finish on the server and the reply is collected after reconnecting."
         }
         onAccepted: profiles.update(profileId, fields())
     }

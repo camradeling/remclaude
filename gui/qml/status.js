@@ -8,7 +8,7 @@ function stateOf(states, id) {
     return { id: id, opened: false, connected: false, busy: false, awaiting: false, unread: 0, error: "" }
 }
 
-// red: last request failed; amber: Claude working / reply owed;
+// red: last request failed; amber: prompt running / reply owed;
 // green: connected; dim red: opened but down; grey: never opened.
 function dotColor(st) {
     if (st.error)                 return "#c05050"
@@ -20,7 +20,7 @@ function dotColor(st) {
 
 function describe(st) {
     if (st.error)     return "error: " + st.error
-    if (st.busy)      return "Claude is working…"
+    if (st.busy)      return "Prompt running…"
     if (st.awaiting)  return "waiting for a reply"
     if (st.connected) return "connected"
     if (st.opened)    return "disconnected"

@@ -190,7 +190,7 @@ Item {
             wrapMode: Text.WordWrap
             textFormat: Text.StyledText
             text: "<b>Delete session?</b><br><br>“" + screen.pendingDelete +
-                  "” and its Claude transcript will be deleted on the server."
+                  "” and its transcript will be deleted on the server."
         }
         onAccepted: remote.deleteSession(screen.pendingDelete)
     }

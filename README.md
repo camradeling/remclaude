@@ -79,6 +79,35 @@ See [`PLAN.md`](PLAN.md) for the design, protocol, and phase roadmap.
    delete the other's transcripts. In the GUI, each instance is its own
    profile: the same SSH host, a different server port and token.
 
+### Codex backend over SSH
+
+Install Codex CLI on the Linux server and authenticate as the account that
+runs remclaude. Use `codex login --device-auth` if supported by your account,
+or configure an API key on the server. Check with `codex login status` under
+the service account. Use a persistent, private `CODEX_HOME`; it contains
+Codex credentials and thread history. If you set it explicitly, use the same
+value for login and the service.
+
+Create a separate instance configuration with these changes to
+`config.example.json`:
+
+- Set `"backend": "codex"`, `"bind_ip": "127.0.0.1"` and an unused port.
+- Point `project_workdir` at the workspace Codex should operate in.
+- Set independent paths for the registry, results and log, and choose a
+  separate shared token. Keep existing Claude instance settings as they are.
+- Optionally set `codex_binary` to an absolute path if Codex is unavailable
+  on the service's PATH. `codex_timeout_sec` defaults to 1800 seconds.
+
+Run the instance with `remclaude@.service` and create an ordinary connection
+profile in the Linux or Android GUI. Use the server's SSH address, the
+instance's loopback address and port as the tunnel destination, and its
+shared token. OpenAI authentication stays on the server.
+
+The existing clients can create, resume, and delete remclaude-managed Codex
+sessions and recover completed replies after an SSH disconnect. Codex uses
+workspace-write sandboxing with approvals disabled for this compatibility
+mode. The client shows final replies and Cancel ends the local wait.
+
 ### Client host (the other machine on the VPN)
 
 The client only talks to the socket — it doesn't need `claude` installed

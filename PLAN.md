@@ -382,9 +382,42 @@ host cleanly:
   switch back and forth, kill and restart the app, and confirm it reopens
   on the last profile and session.
 
+### Phase 5 — Remote Codex sessions
+
+Run Codex on the Linux server and use the existing Qt client on Linux or Android. Keep the SSH tunnel, shared-token authentication, connection profiles, named sessions, and reply recovery. Run separate Claude and Codex instances of `remclaude@.service` when both are needed on one host. Each instance gets its own port, token, registry, reply store, and log.
+
+The first milestone uses the existing client protocol. The server starts an App Server subprocess per operation, uses Codex's persisted history to resume threads, and returns final replies through `prompt`, `results`, and `ack`. It uses workspace-write with approval policy `never` while the client has no approval UI. Interactive approvals, progress streaming, server-side interrupt, and recovery of unambiguously persisted results after a service crash are follow-up work.
+
+#### 1. Verify Codex under the service account
+
+- Use a pinned Codex CLI build and record the matching App Server JSON schema from `codex app-server generate-json-schema`. Start App Server as a supervised subprocess of remclaude over stdio. Use newline-delimited JSON-RPC with `initialize` and `initialized`. Keep stdout for protocol traffic and drain stderr separately. The installed `0.172.0` passed the handshake and `thread/start` in an isolated local smoke test without a model call.
+- Give the non-root service account a persistent, private `CODEX_HOME` and authenticate Codex on the server with device login or an API key, according to the account configuration. Test a real, harmless prompt under the actual systemd environment with the intended `project_workdir`, sandbox policy, binary path, and network access. OpenAI credentials stay on the server. Bind the Codex remclaude endpoint to loopback for SSH forwarding.
+- Use App Server because its protocol supports interactive approvals, streaming events, and real turn interruption. The installed `codex exec --json` offers a smaller non-interactive interface, which would leave those requirements for a second implementation.
+
+#### 2. Add the Codex backend and recover replies
+
+- Add a server configuration option such as `backend: "codex"`, defaulting to Claude for existing configurations. Keep the named-session registry and route provider operations through a small backend interface. Keep Claude's calibration and transcript handling inside its backend. Add an authenticated capability response so upgraded clients can detect Codex features and fall back to the current protocol for older servers.
+- Keep empty named sessions in the registry and start the Codex thread on the first prompt. Persist the provider thread ID and correlate it with the remclaude request ID and Codex turn ID. In the local smoke test an empty thread could not be resumed after the child restarted, so verify first-turn persistence and crash recovery before treating the mapping as durable. Use `thread/resume` for existing persisted threads, `turn/start` for input, and `turn/completed` for final status. Keep one in-flight turn per named session. Filter events by thread and turn, and assemble replies by item ID while reconciling deltas with the completed item.
+- Preserve the `prompt` / `results` / `ack` contract for final replies. Persist results before delivery, deduplicate retries by request ID, and keep a bounded completion record after acknowledgement so a delayed retry cannot rerun the prompt. A client disconnect must leave the turn running. On child or service failure, reconcile with persisted Codex history where the turn can be identified unambiguously. Otherwise report an interrupted or unknown outcome without replaying the prompt. Use the supported thread deletion RPC for Codex sessions after verifying it against the pinned schema and clean up only the associated registry entry and results.
+- Return optional token usage where available. Keep the Claude cost display and show Codex dollar cost only if a reliable source is available.
+
+#### 3. Add approvals, progress, and cancellation to the shared client
+
+- Add a capability-gated asynchronous submit and status flow for Codex. The existing GUI worker serializes request/reply traffic, so a blocking `prompt` cannot share that channel with an approval or cancel request. Return a request ID immediately and poll for bounded, cursor-based updates while a turn is active. Reuse `results` and `ack` for final recovery. Reconnects must rediscover unresolved approval requests and render final replies once, including a disconnect between local history save and acknowledgement.
+- Forward App Server's approval requests for commands and file changes with their reason, working directory, relevant details, and supported decisions. Correlate decisions with the originating turn and JSON-RPC request ID. Show them in shared QML on both platforms. Use the service's sandbox policy, start with workspace-write and on-request approval where supported, and use per-request accept, decline, or cancel. Resolve expired prompts safely and handle unsupported interactive requests explicitly. Test edge cases before enabling broader permission grants.
+- Map the UI cancel action to `turn/interrupt` and wait for the terminal status. The current Claude Cancel stops the client wait, so retain the existing behavior for legacy servers. Show progress and reply deltas for the active Codex session, and keep pending status and approvals visible for background profiles. Refresh status when the Android app returns from the background.
+
+#### 4. Verify parity before deployment
+
+- Use a fake App Server subprocess to exercise initialization, interleaved notifications, multiple sessions, duplicate IDs, disconnect/reconnect across approval and result delivery, cancellation, malformed messages, child failure, and recovery after restart. Test registry isolation and the legacy Claude client/server combinations.
+- Run a real Codex two-turn session in a disposable repo under the service account. Restart the service between turns and confirm that the second turn resumes the same thread and uses the intended working directory. Test approval allow and decline, a dropped SSH connection mid-turn, and cancellation while a turn is active.
+- Test the Linux GUI first. Then build and test the Android APK on a phone, including app backgrounding, profile switching, replies recovered after reconnect, and approvals. Update `README.md` and the example config with installation, server authentication, configuration, and a two-provider setup.
+- Initial scope is sessions created through remclaude. If attaching to existing Codex CLI threads is needed, add an explicit import that lists eligible threads for the configured workspace and binds a selected thread ID to a local session name.
+
+Protocol reference [OpenAI Codex App Server](https://learn.chatgpt.com/docs/app-server).
+
 ## Non-goals (for now)
 
 - Multi-user / multi-tenant support.
-- Streaming partial output back to the client (current design waits for
-  the full `claude -p` result before replying).
-- Any web UI — client is a terminal menu.
+- Streaming partial output from the existing Claude backend.
+- A web client.

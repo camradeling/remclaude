@@ -2,6 +2,7 @@
   "bind_ip": "10.8.0.2",
   "port": 8765,
   "token": "REPLACE_WITH_A_LONG_RANDOM_TOKEN",
+  "backend": "claude",
 
   "project_workdir": "/home/youruser/remclaude-workdir",
   "registry_path": "/var/lib/remclaude/sessions.json",

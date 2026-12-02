@@ -1,4 +1,4 @@
-// remclaude server: wraps the `claude` CLI as a subprocess, exposes named
+// remclaude server: wraps Claude Code or Codex App Server, exposing named
 // resumable sessions over a newline-delimited-JSON TCP protocol.
 //
 // Wire protocol (NDJSON, one JSON object per line, both directions):
@@ -31,6 +31,8 @@
 // ~/.claude/projects/<encoded-cwd>/<session-id>.jsonl).
 
 #include <nlohmann/json.hpp>
+
+#include "codex_backend.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -66,6 +68,9 @@ struct Config {
     std::string bind_ip;
     int port = 0;
     std::string token;
+    std::string backend = "claude";
+    std::string codex_binary = "codex";
+    int codex_timeout_sec = 1800;
     std::string project_workdir;  // empty = keep the server's own cwd
     std::string registry_path = "remclaude_sessions.json";
     std::string log_path = "remclaude.log";
@@ -239,6 +244,8 @@ bool discover_project_dir(std::string& err) {
 
 struct SessionInfo {
     std::string name, id, created, last_used;
+    std::string codex_thread_id;
+    bool codex_thread_provisional = false;
 };
 
 class Registry {
@@ -283,6 +290,27 @@ public:
         if (!s) return false;
         id_out = s->id;
         return true;
+    }
+
+    SessionInfo get_session(const std::string& name) {
+        std::lock_guard<std::mutex> lk(mtx_);
+        auto* session = find(name);
+        return session ? *session : SessionInfo{};
+    }
+
+    void set_codex_thread(const std::string& name, const std::string& thread_id, bool provisional) {
+        std::lock_guard<std::mutex> lk(mtx_);
+        auto* session = find(name);
+        if (!session) throw std::runtime_error("no such session");
+        const auto previous_id = session->codex_thread_id;
+        const auto previous_provisional = session->codex_thread_provisional;
+        session->codex_thread_id = thread_id;
+        session->codex_thread_provisional = provisional;
+        if (!save()) {
+            session->codex_thread_id = previous_id;
+            session->codex_thread_provisional = previous_provisional;
+            throw std::runtime_error("cannot save Codex thread mapping");
+        }
     }
 
     void touch(const std::string& name) {
@@ -350,16 +378,30 @@ private:
             s.id = item.value("id", "");
             s.created = item.value("created", "");
             s.last_used = item.value("last_used", "");
+            s.codex_thread_id = item.value("codex_thread_id", "");
+            s.codex_thread_provisional = item.value("codex_thread_provisional", false);
             sessions_.push_back(s);
         }
     }
 
-    void save() {
+    bool save() {
         json j = json::array();
-        for (auto& s : sessions_)
-            j.push_back({{"name", s.name}, {"id", s.id}, {"created", s.created}, {"last_used", s.last_used}});
-        std::ofstream f(path_, std::ios::trunc);
+        for (auto& s : sessions_) {
+            json entry = {{"name", s.name}, {"id", s.id}, {"created", s.created}, {"last_used", s.last_used}};
+            if (!s.codex_thread_id.empty()) {
+                entry["codex_thread_id"] = s.codex_thread_id;
+                entry["codex_thread_provisional"] = s.codex_thread_provisional;
+            }
+            j.push_back(std::move(entry));
+        }
+        const auto tmp = path_ + ".tmp";
+        std::ofstream f(tmp, std::ios::trunc);
         f << j.dump(2);
+        f.close();
+        if (!f) return false;
+        std::error_code ec;
+        fs::rename(tmp, path_, ec);
+        return !ec;
     }
 
     std::string path_;
@@ -375,7 +417,7 @@ class ResultStore {
 public:
     explicit ResultStore(std::string path) : path_(std::move(path)) {
         load();
-        // Anything still pending was cut off by a server restart; its claude
+        // Anything still pending was cut off by a server restart; its agent
         // process is gone, so close it out with an error the client can show.
         bool changed = false;
         for (auto& [id, e] : entries_) {
@@ -392,6 +434,7 @@ public:
     // Returns false (and fills existing) if req_id is already known.
     bool begin(const std::string& req_id, const std::string& session, json& existing) {
         std::lock_guard<std::mutex> lk(mtx_);
+        if (g_cfg.backend == "codex") expire_locked(g_cfg.results_max_age_hours);
         auto it = entries_.find(req_id);
         if (it != entries_.end()) {
             existing = it->second;
@@ -416,14 +459,26 @@ public:
         std::lock_guard<std::mutex> lk(mtx_);
         expire_locked(max_age_hours);
         json arr = json::array();
-        for (auto& [id, e] : entries_) arr.push_back(e);
+        for (auto& [id, e] : entries_)
+            if (e.value("state", "") != "acked") arr.push_back(e);
         return arr;
     }
 
     void ack(const std::vector<std::string>& ids) {
         std::lock_guard<std::mutex> lk(mtx_);
         bool changed = false;
-        for (auto& id : ids) changed |= entries_.erase(id) > 0;
+        for (auto& id : ids) {
+            auto it = entries_.find(id);
+            if (it == entries_.end()) continue;
+            if (g_cfg.backend == "codex") {
+                if (it->second.value("state", "") != "done") continue;
+                it->second["state"] = "acked";
+                it->second.erase("response");
+            } else {
+                entries_.erase(it);
+            }
+            changed = true;
+        }
         if (changed) save();
     }
 
@@ -453,7 +508,7 @@ private:
         bool changed = false;
         for (auto it = entries_.begin(); it != entries_.end();) {
             const json& e = it->second;
-            long long fin = e.value("state", "") == "done" ? parse_iso_to_epoch(e.value("finished", "")) : -1;
+            long long fin = parse_iso_to_epoch(e.value("finished", ""));
             if (fin >= 0 && fin < cutoff) {
                 it = entries_.erase(it);
                 changed = true;
@@ -528,9 +583,27 @@ json handle_create(Registry& reg, const std::string& name) {
 
 json handle_delete(Registry& reg, const std::string& name) {
     std::string id;
+    if (!reg.get_id(name, id)) return {{"ok", false}, {"error", "no such session"}};
+    auto lock = get_session_lock(id);
+    std::lock_guard<std::mutex> lk(*lock);
+    const auto session = reg.get_session(name);
+    if (session.id != id) return {{"ok", false}, {"error", "no such session"}};
+    if (g_cfg.backend == "codex" && !session.codex_thread_id.empty()) {
+        try {
+            codex_backend::Connection connection(g_cfg.codex_binary, g_cfg.codex_timeout_sec);
+            connection.initialize();
+            const auto response = connection.request("thread/delete", {{"threadId", session.codex_thread_id}});
+            if (!codex_backend::Connection::missing_thread(response))
+                codex_backend::Connection::result(response);
+        } catch (const std::exception& e) {
+            return {{"ok", false}, {"error", std::string("Codex: ") + e.what()}};
+        }
+    }
     if (!reg.remove(name, id)) return {{"ok", false}, {"error", "no such session"}};
-    std::error_code ec;
-    fs::remove(transcript_path(id), ec);
+    if (g_cfg.backend == "claude") {
+        std::error_code ec;
+        fs::remove(transcript_path(id), ec);
+    }
     g_results->remove_session(name);
     return {{"ok", true}};
 }
@@ -548,6 +621,38 @@ json handle_ack(const json& req) {
     return {{"ok", true}};
 }
 
+json prompt_codex(Registry& reg, SessionInfo session, const std::string& text) {
+    try {
+        codex_backend::Connection connection(g_cfg.codex_binary, g_cfg.codex_timeout_sec);
+        connection.initialize();
+        const auto cwd = fs::current_path().string();
+        json options = {{"cwd", cwd}, {"approvalPolicy", "never"}, {"sandbox", "workspace-write"}};
+        std::string thread_id = session.codex_thread_id;
+        if (!thread_id.empty()) {
+            auto resume = options;
+            resume["threadId"] = thread_id;
+            const auto response = connection.request("thread/resume", resume);
+            if (session.codex_thread_provisional && codex_backend::Connection::missing_thread(response))
+                thread_id.clear();
+            else
+                codex_backend::Connection::result(response);
+        }
+        if (thread_id.empty()) {
+            const auto started = codex_backend::Connection::result(connection.request("thread/start", options));
+            thread_id = started.at("thread").at("id").get<std::string>();
+            reg.set_codex_thread(session.name, thread_id, true);
+            session.codex_thread_provisional = true;
+        }
+        auto response = connection.prompt(thread_id, cwd, text);
+        if (session.codex_thread_provisional)
+            reg.set_codex_thread(session.name, thread_id, false);
+        reg.touch(session.name);
+        return response;
+    } catch (const std::exception& e) {
+        return {{"ok", false}, {"error", std::string("Codex: ") + e.what()}};
+    }
+}
+
 json handle_prompt(Registry& reg, const std::string& name, const std::string& text) {
     std::string id;
     if (!reg.get_id(name, id)) return {{"ok", false}, {"error", "no such session"}};
@@ -555,6 +660,9 @@ json handle_prompt(Registry& reg, const std::string& name, const std::string& te
 
     auto lock = get_session_lock(id);
     std::lock_guard<std::mutex> lk(*lock);
+    const auto session = reg.get_session(name);
+    if (session.id != id) return {{"ok", false}, {"error", "no such session"}};
+    if (g_cfg.backend == "codex") return prompt_codex(reg, session, text);
 
     bool is_first = !fs::exists(transcript_path(id));
     std::vector<std::string> args = {"-p", text, "--output-format", "json", "--dangerously-skip-permissions"};
@@ -670,9 +778,11 @@ void handle_client(int fd, Registry* reg, std::string peer, std::atomic<int>* ac
                 } else {
                     json existing;
                     if (!g_results->begin(req_id, name, existing)) {
-                        resp = existing.value("state", "") == "done"
-                                   ? existing["response"]
-                                   : json{{"ok", false}, {"error", "request is still running"}};
+                        const auto state = existing.value("state", "");
+                        if (state == "done") resp = existing["response"];
+                        else if (state == "acked")
+                            resp = {{"ok", false}, {"error", "request already acknowledged"}};
+                        else resp = {{"ok", false}, {"error", "request is still running"}};
                     } else {
                         resp = handle_prompt(*reg, name, text);
                         // Stored before the send below, so it survives a dead peer.
@@ -718,6 +828,18 @@ bool load_config(const std::string& path, std::string& err) {
     g_cfg.bind_ip = j.value("bind_ip", "");
     g_cfg.port = j.value("port", 0);
     g_cfg.token = j.value("token", "");
+    g_cfg.backend = j.value("backend", g_cfg.backend);
+    g_cfg.codex_binary = j.value("codex_binary", g_cfg.codex_binary);
+    g_cfg.codex_timeout_sec = j.value("codex_timeout_sec", g_cfg.codex_timeout_sec);
+    if (g_cfg.backend != "claude" && g_cfg.backend != "codex") {
+        err = "backend must be claude or codex";
+        return false;
+    }
+    if (g_cfg.backend == "codex" && (g_cfg.codex_binary.empty() ||
+        g_cfg.codex_timeout_sec < 1 || g_cfg.codex_timeout_sec > 86400)) {
+        err = "Codex requires a binary and a timeout between 1 and 86400 seconds";
+        return false;
+    }
     g_cfg.project_workdir = j.value("project_workdir", g_cfg.project_workdir);
     g_cfg.registry_path = j.value("registry_path", g_cfg.registry_path);
     g_cfg.log_path = j.value("log_path", g_cfg.log_path);
@@ -761,19 +883,37 @@ int main(int argc, char** argv) {
 
     g_logger = std::make_unique<Logger>(g_cfg.log_path);
 
-    std::cerr << "Calibrating project directory (one-time throwaway claude call)...\n";
-    if (!discover_project_dir(err)) {
-        std::cerr << "FATAL: " << err << "\n";
-        return 1;
+    if (g_cfg.backend == "claude") {
+        std::cerr << "Calibrating project directory (one-time throwaway claude call)...\n";
+        if (!discover_project_dir(err)) {
+            std::cerr << "FATAL: " << err << "\n";
+            return 1;
+        }
+        std::cerr << "Project directory: " << g_project_dir << "\n";
+    } else {
+        try {
+            codex_backend::Connection connection(g_cfg.codex_binary, 10);
+            connection.initialize();
+        } catch (const std::exception& e) {
+            std::cerr << "FATAL: Codex: " << e.what() << "\n";
+            return 1;
+        }
     }
-    std::cerr << "Project directory: " << g_project_dir << "\n";
 
     Registry reg(g_cfg.registry_path);
     ResultStore results(g_cfg.results_path);
     g_results = &results;
     results.expire(g_cfg.results_max_age_hours);
 
-    if (g_cfg.session_max_age_days > 0) {
+    if (g_cfg.backend == "codex" && g_cfg.session_max_age_days > 0) {
+        const auto cutoff = std::time(nullptr) - static_cast<long long>(g_cfg.session_max_age_days) * 86400;
+        for (const auto& session : reg.list()) {
+            const auto last = parse_iso_to_epoch(session.last_used);
+            if (last < 0 || last >= cutoff) continue;
+            const auto response = handle_delete(reg, session.name);
+            g_logger->log({{"event", "eviction"}, {"session", session.name}, {"response", response}});
+        }
+    } else if (g_cfg.session_max_age_days > 0) {
         auto evicted = reg.evict_older_than(g_cfg.session_max_age_days);
         for (auto& s : evicted) {
             std::error_code ec;
@@ -783,7 +923,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    int sock = socket(AF_INET, SOCK_STREAM, 0);
+    int sock = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     int opt = 1;
     setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
 
@@ -810,7 +950,7 @@ int main(int argc, char** argv) {
     while (true) {
         sockaddr_in client_addr{};
         socklen_t len = sizeof(client_addr);
-        int cfd = accept(sock, reinterpret_cast<sockaddr*>(&client_addr), &len);
+        int cfd = accept4(sock, reinterpret_cast<sockaddr*>(&client_addr), &len, SOCK_CLOEXEC);
         if (cfd < 0) continue;
 
         char ipbuf[INET_ADDRSTRLEN] = {0};
