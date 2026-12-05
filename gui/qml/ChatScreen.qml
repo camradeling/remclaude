@@ -20,13 +20,35 @@ ApplicationWindow {
     readonly property color accent:     "#7b9ac4"
     readonly property color errBubble:  "#5a2e2e"
 
-    readonly property bool canSend: remote.connected && remote.currentSession !== "" && !remote.busy
+    readonly property bool voiceBusy: voice.recording || voice.transcribing
+    readonly property bool canSend: remote.connected && remote.currentSession !== "" && !remote.busy && !voiceBusy
+    property string voiceProfile: ""
+    property string voiceSession: ""
+
+    function startVoice(model) {
+        if (!canSend)
+            return
+        Qt.inputMethod.commit()
+        Qt.inputMethod.hide()
+        inputField.focus = false
+        voiceProfile = profiles.currentId
+        voiceSession = remote.currentSession
+        voice.start(model)
+    }
 
     color: root.bg
 
     // Avoid Connections targeting a C++ context property (noisy Qt 6.2 warning).
     Component.onCompleted: {
         remote.errorOccurred.connect(function(msg) { toast.show(msg) })
+        voice.failed.connect(function(msg) { toast.show(msg) })
+        voice.transcriptReady.connect(function(text) {
+            if (voiceProfile !== profiles.currentId || voiceSession !== remote.currentSession)
+                return
+            inputField.text = inputField.text.trim() ? inputField.text + " " + text : text
+        })
+        remote.currentSessionChanged.connect(function() { voice.cancel() })
+        profiles.currentChanged.connect(function() { voice.cancel() })
         if (profiles.count === 0)
             openSettings("editor", "")
     }
@@ -40,6 +62,7 @@ ApplicationWindow {
             Layout.fillWidth: true
             height: 52
             color: root.surface
+            enabled: !root.voiceBusy
 
             RowLayout {
                 anchors { fill: parent; leftMargin: 8; rightMargin: 8 }
@@ -125,6 +148,7 @@ ApplicationWindow {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
+            enabled: !root.voiceBusy
             model: remote.messages
             spacing: 8
             leftMargin: 12
@@ -191,11 +215,14 @@ ApplicationWindow {
 
         // ── Cost line ────────────────────────────────────────────────────────
         Label {
-            visible: remote.lastCost > 0 || (remote.awaitingReplies && !remote.busy)
+            visible: root.voiceBusy || remote.lastCost > 0 || (remote.awaitingReplies && !remote.busy)
             Layout.fillWidth: true
             Layout.leftMargin: 12
             Layout.bottomMargin: 2
-            text: (remote.awaitingReplies && !remote.busy
+            text: voice.recording ? "Recording…"
+                  : voice.cancelling ? "Discarding transcription…"
+                  : voice.transcribing ? "Transcribing…"
+                  : (remote.awaitingReplies && !remote.busy
                    ? "a reply is still owed by the server — it will appear when ready" +
                      (remote.lastCost > 0 ? "  ·  " : "")
                    : "") +
@@ -220,7 +247,7 @@ ApplicationWindow {
                 TextField {
                     id: inputField
                     Layout.fillWidth: true
-                    placeholderText: root.canSend ? "Enter a prompt…"
+                    placeholderText: (root.canSend || root.voiceBusy) ? "Enter a prompt…"
                                    : remote.busy  ? "Waiting for a reply…"
                                    : "Connect and pick a session first"
                     enabled: root.canSend
@@ -249,7 +276,35 @@ ApplicationWindow {
                 }
 
                 Button {
+                    visible: voice.available && !voice.transcribing
+                    text: voice.recording ? "Stop" : "Mic"
+                    enabled: voice.recording || root.canSend
+                    onClicked: {
+                        if (voice.recording) {
+                            voice.stop()
+                            return
+                        }
+                        const models = voice.models()
+                        if (models.length === 1)
+                            root.startVoice(models[0])
+                        else if (models.length > 1) {
+                            modelPicker.model = models
+                            modelDialog.open()
+                        } else
+                            toast.show("No Whisper models in " + voice.modelDirectory)
+                    }
+                }
+
+                Button {
+                    visible: root.voiceBusy
+                    enabled: !voice.cancelling
+                    text: "Cancel"
+                    onClicked: voice.cancel()
+                }
+
+                Button {
                     id: sendBtn
+                    visible: !root.voiceBusy
                     text: "Send"
                     enabled: root.canSend && (inputField.text + inputField.preeditText).trim() !== ""
                     onClicked: {
@@ -271,6 +326,19 @@ ApplicationWindow {
                     }
                 }
             }
+        }
+    }
+
+    Dialog {
+        id: modelDialog
+        anchors.centerIn: parent
+        title: "Whisper model"
+        modal: true
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onAccepted: root.startVoice(modelPicker.currentText)
+        ComboBox {
+            id: modelPicker
+            width: Math.min(320, root.width - 64)
         }
     }
 

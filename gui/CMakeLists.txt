@@ -6,7 +6,24 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Core Gui Quick QuickControls2)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Quick QuickControls2 Multimedia Concurrent)
+
+set(REMAI_WHISPER_ENGINE_DIR "" CACHE PATH "Sinophone Engine checkout for voice-input development")
+if(REMAI_WHISPER_ENGINE_DIR)
+    set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(WHISPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
+    set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
+    if(ANDROID)
+        # Keep the client independent of the NDK's shared OpenMP runtime.
+        set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
+    endif()
+    set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+    add_subdirectory("${REMAI_WHISPER_ENGINE_DIR}/third_party/whisper.cpp" whisper)
+    add_library(remai_whisper STATIC "${REMAI_WHISPER_ENGINE_DIR}/src/WhisperEngine.cpp")
+    target_include_directories(remai_whisper PUBLIC "${REMAI_WHISPER_ENGINE_DIR}/include")
+    target_link_libraries(remai_whisper PRIVATE whisper)
+endif()
 
 # ── OpenSSL (crypto backend for libssh2) ──────────────────────────────────────
 # Desktop: system libssl-dev. Android: prebuilt KDAB android_openssl (Phase B).
@@ -40,6 +57,10 @@ set(REMCLAUDE_CORE_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/core/ProfileConnection.h
     ${CMAKE_CURRENT_SOURCE_DIR}/core/ProfileStore.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core/ProfileStore.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/VoiceRecorder.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/VoiceRecorder.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/VoiceInput.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/VoiceInput.h
 )
 set(REMCLAUDE_QML_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/qml/ChatScreen.qml
@@ -61,7 +82,11 @@ function(remclaude_setup_target tgt)
     target_include_directories(${tgt} PRIVATE ${PROJECT_SOURCE_DIR}/core)
     target_link_libraries(${tgt} PRIVATE
         libssh2::libssh2_static
-        Qt6::Core Qt6::Gui Qt6::Quick Qt6::QuickControls2)
+        Qt6::Core Qt6::Gui Qt6::Quick Qt6::QuickControls2 Qt6::Multimedia Qt6::Concurrent)
+    if(TARGET remai_whisper)
+        target_link_libraries(${tgt} PRIVATE remai_whisper)
+        target_compile_definitions(${tgt} PRIVATE REMAI_HAS_WHISPER)
+    endif()
 endfunction()
 
 if(ANDROID)

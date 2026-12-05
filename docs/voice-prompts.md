@@ -24,3 +24,11 @@ DoramaPlus wraps the shared `WhisperEngine` in a Qt adapter and runs inference o
 Test on Android and Linux with short prompts that include filenames and code identifiers. Verify that repeated recordings leave no audio files, the release APK transcribes offline with its bundled model, and other in-app controls stay disabled during capture and inference. Check that cancel, denied permission, a model-load error, and empty speech preserve the draft. Verify that sending the edited or replaced text follows the same path as a typed prompt.
 
 Android keyboard dictation, where available, can exercise the review-and-send flow before the in-app microphone is built.
+
+## Development build
+
+Set `REMAI_WHISPER_ENGINE_DIR` in the GUI CMake cache to a Sinophone Engine checkout with its `third_party/whisper.cpp` submodule initialized. This enables the microphone and builds only the shared Whisper wrapper and its dependencies.
+
+Place compatible Whisper `.bin` models in the client's `voice-models` directory. On Linux this is usually `~/.local/share/remclaude/voice-models/`. On Android the app uses its app-specific files directory under `/sdcard/Android/data/org.camradeling.remclaude/files/` when available, so development models can be copied via ADB. The microphone button shows the model directory if it cannot find a model. With multiple models present, it opens a chooser before recording.
+
+The development build lets you discard the result of a running transcription. The shared Whisper wrapper runs the inference to completion in the worker before releasing its sample buffer.

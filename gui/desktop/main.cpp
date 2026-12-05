@@ -3,6 +3,7 @@
 #include <QQmlContext>
 #include "ProfileStore.h"
 #include "RemoteSession.h"
+#include "VoiceInput.h"
 
 int main(int argc, char* argv[])
 {
@@ -23,10 +24,12 @@ int main(int argc, char* argv[])
 
     ProfileStore  profiles(RemoteSession::resolveDataDir());
     RemoteSession remote(&profiles);
+    VoiceInput voice(RemoteSession::resolveDataDir());
 
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty("remote", &remote);
     engine.rootContext()->setContextProperty("profiles", &profiles);
+    engine.rootContext()->setContextProperty("voice", &voice);
 
     engine.load(QUrl(QStringLiteral("qrc:/qml/ChatScreen.qml")));
     if (engine.rootObjects().isEmpty())
