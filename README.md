@@ -50,27 +50,27 @@ See [`PLAN.md`](PLAN.md) for the design, protocol, and phase roadmap.
    Leave it running, confirm it prints `Listening on <vpn-ip>:<port>`.
 
 5. **Install as a service** (once the manual run works): edit
-   `remclaude.service` (`User`, `Group`, `WorkingDirectory`, `ExecStart`
+   `remai.service` (`User`, `Group`, `WorkingDirectory`, `ExecStart`
    paths) to match your setup, then:
 
    ```sh
-   sudo cp remclaude.service /etc/systemd/system/
+   sudo cp remai.service /etc/systemd/system/
    sudo systemctl daemon-reload
-   sudo systemctl enable --now remclaude
-   sudo systemctl status remclaude
-   journalctl -u remclaude -f   # watch it live
+   sudo systemctl enable --now remai.service
+   sudo systemctl status remai.service
+   journalctl -u remai.service -f
    ```
 
    **Several servers on one host** (e.g. separate projects or tokens): use
-   the templated unit `remclaude@.service`. It reads
-   `/etc/remclaude/<instance>.json`:
+   the templated unit `remai@.service`. It reads
+   `/etc/remai/<instance>.json`:
 
    ```sh
-   sudo cp remclaude@.service /etc/systemd/system/
-   sudo mkdir -p /etc/remclaude
-   sudo cp config.json /etc/remclaude/work.json      # edit: port, token, paths
+   sudo cp remai@.service /etc/systemd/system/
+   sudo mkdir -p /etc/remai
+   sudo cp config.json /etc/remai/work.json      # edit: port, token, paths
    sudo systemctl daemon-reload
-   sudo systemctl enable --now remclaude@work remclaude@personal
+   sudo systemctl enable --now remai@work remai@personal
    ```
 
    Give each instance its own `port`, `token`, `registry_path`, `log_path`,
@@ -78,6 +78,11 @@ See [`PLAN.md`](PLAN.md) for the design, protocol, and phase roadmap.
    Claude's transcript folder, so one instance's age-based eviction could
    delete the other's transcripts. In the GUI, each instance is its own
    profile: the same SSH host, a different server port and token.
+
+   When upgrading an existing installation, copy any per-instance config
+   to `/etc/remai/<instance>.json` and keep its current data paths. Stop
+   and disable the old `remclaude.service` or `remclaude@<instance>.service`
+   before enabling its `remai` replacement on the same port.
 
 ### Codex backend over SSH
 
@@ -98,7 +103,7 @@ Create a separate instance configuration with these changes to
 - Optionally set `codex_binary` to an absolute path if Codex is unavailable
   on the service's PATH. `codex_timeout_sec` defaults to 1800 seconds.
 
-Run the instance with `remclaude@.service` and create an ordinary connection
+Run the instance with `remai@.service` and create an ordinary connection
 profile in the Linux or Android GUI. Use the server's SSH address, the
 instance's loopback address and port as the tunnel destination, and its
 shared token. OpenAI authentication stays on the server.
@@ -107,6 +112,28 @@ The existing clients can create, resume, and delete remclaude-managed Codex
 sessions and recover completed replies after an SSH disconnect. Codex uses
 workspace-write sandboxing with approvals disabled for this compatibility
 mode. The client shows final replies and Cancel ends the local wait.
+
+The Codex server also discovers saved interactive threads in the profile's
+working directory each time the client refreshes its session list. Run
+native Codex and remclaude as the same account with the same `CODEX_HOME`.
+Discovered threads use their Codex titles, and selecting one resumes the
+original thread. Hiding a discovered thread from remclaude preserves its
+Codex history. Set `"codex_discover_sessions": false` to disable discovery.
+
+To use one Codex profile for several projects, set `project_workdir` to
+their common parent directory and set `"codex_discover_recursively": true`.
+The list includes saved sessions from that directory and its subdirectories.
+Resuming uses the session's saved working directory. New sessions created
+through remclaude start in `project_workdir`. Use absolute registry, results
+and log paths when changing the profile directory to keep using the same files.
+
+Native Codex can follow a naming routine through `AGENTS.md` in
+`CODEX_HOME`. The routine asks on the first interactive turn, retries after
+three more prompts following a decline, and chooses a title after the third
+decline. The assistant can set the conversation title with its thread title
+tool or run `python3 /path/to/remclaude/rename-local-codex.py "Title"`
+from the active thread. This routine applies to interactive native Codex
+sessions and starts once the first prompt reaches the assistant.
 
 ### Client host (the other machine on the VPN)
 

@@ -1,7 +1,13 @@
 [Unit]
-Description=remclaude - remote Claude Code session server
+Description=remai - remote AI session server (instance %i)
 After=network-online.target
 Wants=network-online.target
+
+# One server per config file: /etc/remai/<instance>.json, e.g.
+#   systemctl enable --now remai@work remai@personal
+# Each instance needs its own port, token, registry_path, log_path and
+# project_workdir (instances sharing a workdir share Claude's transcript
+# bucket, so one instance's eviction could delete the other's transcripts).
 
 [Service]
 Type=simple
@@ -11,8 +17,7 @@ Group=youruser
 # systemd's default PATH lacks ~/.local/bin, where the claude CLI usually
 # lives; without this the server fails at startup calibration.
 Environment=PATH=/home/youruser/.local/bin:/usr/local/bin:/usr/bin:/bin
-WorkingDirectory=/home/youruser/remclaude
-ExecStart=/home/youruser/remclaude/server /home/youruser/remclaude/config.json
+ExecStart=/home/youruser/remclaude/server /etc/remai/%i.json
 Restart=on-failure
 RestartSec=5
 

@@ -121,7 +121,7 @@ Item {
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
                 visible: list.count === 0
-                text: "No profiles yet. A profile is one remclaude server and the " +
+                text: "No profiles yet. A profile is one remai server and the " +
                       "credentials to reach it."
                 color: textDim
                 font.pixelSize: 14

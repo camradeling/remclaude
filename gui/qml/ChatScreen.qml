@@ -8,7 +8,7 @@ ApplicationWindow {
     visible: true
     width: 720
     height: 900
-    title: "remclaude"
+    title: Qt.application.displayName
 
     // ── Palette (from confucius) ─────────────────────────────────────────────
     readonly property color bg:         "#1e1e2e"
@@ -48,7 +48,11 @@ ApplicationWindow {
                 HeaderButton { kind: "menu"; onClicked: sessionsDrawer.open() }
 
                 Label {
-                    text: remote.currentSession !== "" ? remote.currentSession : "remclaude"
+                    text: {
+                        const name = remote.currentSession
+                        const session = remote.sessions.find(row => row.name === name)
+                        return (session && session.title) || name || Qt.application.displayName
+                    }
                     font.pixelSize: 18
                     font.bold: true
                     color: root.textPrimary

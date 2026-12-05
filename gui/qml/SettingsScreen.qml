@@ -98,7 +98,7 @@ Item {
                 visible: profiles.count === 0
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                text: "No profile yet. Create one to connect to a remclaude server."
+                text: "No profile yet. Create one to connect to a remai server."
                 color: textDim
                 font.pixelSize: 13
             }

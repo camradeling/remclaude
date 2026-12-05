@@ -5,8 +5,8 @@
   "backend": "claude",
 
   "project_workdir": "/home/youruser/remclaude-workdir",
-  "registry_path": "/var/lib/remclaude/sessions.json",
-  "log_path": "/var/log/remclaude/remclaude.log",
+  "registry_path": "/var/lib/remai/sessions.json",
+  "log_path": "/var/log/remai/remai.log",
 
   "max_connections": 8,
   "read_timeout_sec": 300,
@@ -15,6 +15,6 @@
   "session_max_age_days": 30,
   "max_sessions": 50,
 
-  "results_path": "/var/lib/remclaude/sessions.json.results.json",
+  "results_path": "/var/lib/remai/sessions.json.results.json",
   "results_max_age_hours": 72
 }

@@ -175,7 +175,7 @@ Item {
             Rectangle { Layout.fillWidth: true; height: 1; color: surface }
 
             // ── remclaude ────────────────────────────────────────────────────
-            Label { text: "remclaude server (through the tunnel)"; color: textPrimary; font.pixelSize: 14; font.bold: true }
+            Label { text: "remai server (through the tunnel)"; color: textPrimary; font.pixelSize: 14; font.bold: true }
 
             FieldLabel { text: "Address and port, as seen from the SSH host" }
             RowLayout {

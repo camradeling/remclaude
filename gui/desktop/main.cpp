@@ -18,6 +18,7 @@ int main(int argc, char* argv[])
     QGuiApplication app(argc, argv);
     app.setOrganizationName("remclaude");
     app.setApplicationName("remclaude");
+    app.setApplicationDisplayName(QStringLiteral("远程AI"));
     app.setApplicationVersion("0.1.0");
 
     ProfileStore  profiles(RemoteSession::resolveDataDir());

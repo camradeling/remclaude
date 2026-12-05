@@ -317,7 +317,7 @@ void SshWorker::request(const QString& tag, const QJsonObject& req)
             }
             QString why = lastError();
             if (rc == LIBSSH2_ERROR_CHANNEL_FAILURE)
-                why = QStringLiteral("tunnel to %1:%2 refused — is the remclaude server running "
+                why = QStringLiteral("tunnel to %1:%2 refused — is the remai server running "
                                      "and bound there?").arg(m_cfg.remoteHost).arg(m_cfg.remotePort);
             if (isTransportError(rc)) {
                 closeSession();

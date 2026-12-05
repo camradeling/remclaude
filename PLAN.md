@@ -72,7 +72,7 @@ Newline-delimited JSON, one object per line, over a raw TCP socket.
 - **Logging**: JSON-lines audit trail to `log_path` — connect/disconnect,
   create/delete/prompt events, peer address, session name, prompt *byte
   count* (never content), cost, ok/error. Startup and eviction events too.
-- **`systemd` unit** (`remclaude.service`, template — fill in user/paths):
+- **`systemd` unit** (`remai.service`, template — fill in user/paths):
   `Restart=on-failure`, `WantedBy=multi-user.target`, `UMask=0077` so the
   config file's token stays unreadable to other local users.
 - **Connection hygiene**: per-connection `SO_RCVTIMEO` read timeout, a
@@ -342,10 +342,10 @@ clients:
 
 Nothing in the protocol changes for this. To run several instances on one
 host cleanly:
-- Add a templated unit `remclaude@.service` that uses
-  `ExecStart=.../server /etc/remclaude/%i.json`, so you run
-  `systemctl enable --now remclaude@work remclaude@personal`.
-  Keep `remclaude.service` for single-instance setups.
+- Add a templated unit `remai@.service` that uses
+  `ExecStart=.../server /etc/remai/%i.json`, so you run
+  `systemctl enable --now remai@work remai@personal`.
+  Keep `remai.service` for single-instance setups.
 - README: each instance needs its own `port`, `token`, `registry_path`,
   and `log_path`. Give each its own `project_workdir` too. Instances
   sharing a workdir would share Claude's project transcript bucket, so
@@ -361,7 +361,7 @@ host cleanly:
    `profileStates`, unread counts, app-resume reconnect).
 3. QML: profile chip, switcher in the sessions drawer, `ProfilesScreen`,
    editor, slimmed Settings drawer.
-4. Server: `remclaude@.service` and README notes.
+4. Server: `remai@.service` and README notes.
 5. Desktop checkpoint, then Android APK (`buildapk`) and a phone test.
 
 #### Test plan
@@ -384,7 +384,7 @@ host cleanly:
 
 ### Phase 5 — Remote Codex sessions
 
-Run Codex on the Linux server and use the existing Qt client on Linux or Android. Keep the SSH tunnel, shared-token authentication, connection profiles, named sessions, and reply recovery. Run separate Claude and Codex instances of `remclaude@.service` when both are needed on one host. Each instance gets its own port, token, registry, reply store, and log.
+Run Codex on the Linux server and use the existing Qt client on Linux or Android. Keep the SSH tunnel, shared-token authentication, connection profiles, named sessions, and reply recovery. Run separate Claude and Codex instances of `remai@.service` when both are needed on one host. Each instance gets its own port, token, registry, reply store, and log.
 
 The first milestone uses the existing client protocol. The server starts an App Server subprocess per operation, uses Codex's persisted history to resume threads, and returns final replies through `prompt`, `results`, and `ack`. It uses workspace-write with approval policy `never` while the client has no approval UI. Interactive approvals, progress streaming, server-side interrupt, and recovery of unambiguously persisted results after a service crash are follow-up work.
 

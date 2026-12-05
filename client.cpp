@@ -9,6 +9,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -92,6 +94,7 @@ int main(int argc, char** argv) {
     }
 
     std::string current_name;
+    std::string current_title;
 
     // Returns false when the user chose to quit.
     auto show_menu = [&]() -> bool {
@@ -104,11 +107,11 @@ int main(int argc, char** argv) {
         std::cout << "\n=== Sessions ===\n";
         int i = 1;
         for (auto& s : sessions) {
-            std::cout << "  " << i++ << ") " << s.value("name", "?")
+            std::cout << "  " << i++ << ") " << s.value("title", s.value("name", "?"))
                        << "  (last used: " << s.value("last_used", "-") << ")\n";
         }
         std::cout << "  n) New session\n";
-        std::cout << "  d) Delete a session\n";
+        std::cout << "  d) Delete or hide a session\n";
         std::cout << "  q) Quit\n> ";
 
         std::string choice;
@@ -126,18 +129,31 @@ int main(int argc, char** argv) {
                 return true;
             }
             current_name = name;
+            current_title = name;
             return true;
         }
 
         if (choice == "d") {
-            std::cout << "Session name to delete: ";
+            std::cout << "Session name or list number: ";
             std::string name;
             std::getline(std::cin, name);
+            const auto selected = std::find_if(sessions.begin(), sessions.end(), [&](const auto& session) {
+                return session.value("name", "") == name;
+            });
+            bool hide = selected != sessions.end() && selected->value("discovered", false);
+            if (selected == sessions.end()) {
+                for (size_t index = 0; index < sessions.size(); ++index) {
+                    if (name != std::to_string(index + 1)) continue;
+                    name = sessions[index].value("name", "");
+                    hide = sessions[index].value("discovered", false);
+                    break;
+                }
+            }
             json dr = conn.request({{"token", token}, {"cmd", "delete"}, {"name", name}});
             if (!dr.value("ok", false))
                 std::cerr << "error: " << dr.value("error", "?") << "\n";
             else
-                std::cout << "deleted.\n";
+                std::cout << (hide ? "hidden.\n" : "deleted.\n");
             return true;
         }
 
@@ -145,6 +161,7 @@ int main(int argc, char** argv) {
             int idx = std::stoi(choice);
             if (idx >= 1 && idx <= static_cast<int>(sessions.size())) {
                 current_name = sessions[idx - 1].value("name", "");
+                current_title = sessions[idx - 1].value("title", current_name);
                 return true;
             }
         } catch (...) {
@@ -157,9 +174,9 @@ int main(int argc, char** argv) {
         if (!show_menu()) return 0;
     }
 
-    std::cout << "\n--- Session: " << current_name << " (:menu to switch, :quit to exit) ---\n";
+    std::cout << "\n--- Session: " << current_title << " (:menu to switch, :quit to exit) ---\n";
     while (true) {
-        std::cout << "\n[" << current_name << "] > ";
+        std::cout << "\n[" << current_title << "] > ";
         std::string prompt;
         if (!std::getline(std::cin, prompt)) break;
         if (prompt == ":quit") break;
@@ -168,7 +185,7 @@ int main(int argc, char** argv) {
             while (current_name.empty()) {
                 if (!show_menu()) return 0;
             }
-            std::cout << "\n--- Session: " << current_name << " ---\n";
+            std::cout << "\n--- Session: " << current_title << " ---\n";
             continue;
         }
         if (prompt.empty()) continue;

@@ -41,6 +41,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <csignal>
 #include <cstdlib>
@@ -71,6 +72,8 @@ struct Config {
     std::string backend = "claude";
     std::string codex_binary = "codex";
     int codex_timeout_sec = 1800;
+    bool codex_discover_sessions = true;
+    bool codex_discover_recursively = false;
     std::string project_workdir;  // empty = keep the server's own cwd
     std::string registry_path = "remclaude_sessions.json";
     std::string log_path = "remclaude.log";
@@ -85,12 +88,15 @@ struct Config {
 
 Config g_cfg;
 
-std::string now_iso() {
-    std::time_t t = std::time(nullptr);
+std::string time_iso(std::time_t t) {
     char buf[32];
-    std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", std::gmtime(&t));
+    std::tm utc{};
+    gmtime_r(&t, &utc);
+    std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &utc);
     return buf;
 }
+
+std::string now_iso() { return time_iso(std::time(nullptr)); }
 
 // Parses a "YYYY-MM-DDTHH:MM:SSZ" stamp (as produced by now_iso) into epoch
 // seconds, for age comparisons. Returns -1 on failure.
@@ -245,7 +251,11 @@ bool discover_project_dir(std::string& err) {
 struct SessionInfo {
     std::string name, id, created, last_used;
     std::string codex_thread_id;
+    std::string title;
+    std::string workdir;
     bool codex_thread_provisional = false;
+    bool discovered = false;
+    bool hidden = false;
 };
 
 class Registry {
@@ -254,7 +264,25 @@ public:
 
     std::vector<SessionInfo> list() {
         std::lock_guard<std::mutex> lk(mtx_);
-        return sessions_;
+        std::vector<SessionInfo> visible;
+        for (const auto& session : sessions_)
+            if (!session.hidden) visible.push_back(session);
+        return visible;
+    }
+
+    void refresh_discovered(std::vector<SessionInfo> threads) {
+        std::lock_guard<std::mutex> lk(mtx_);
+        sessions_.erase(std::remove_if(sessions_.begin(), sessions_.end(), [](const auto& session) {
+            return session.discovered && !session.hidden;
+        }), sessions_.end());
+        for (auto& thread : threads) {
+            if (std::any_of(sessions_.begin(), sessions_.end(), [&](const auto& session) {
+                return session.codex_thread_id == thread.codex_thread_id;
+            })) continue;
+            while (find(thread.name)) thread.name += "_";
+            sessions_.push_back(std::move(thread));
+        }
+        // Only hidden discoveries need persistent registry entries.
     }
 
     size_t count() {
@@ -264,11 +292,15 @@ public:
 
     bool create(const std::string& name, std::string& id_out, std::string& err) {
         std::lock_guard<std::mutex> lk(mtx_);
-        if (find(name)) {
+        if (find(name) || (g_cfg.backend == "codex" && g_cfg.codex_discover_sessions &&
+                          name.rfind("Codex thread ", 0) == 0)) {
             err = "session name already exists";
             return false;
         }
-        if (g_cfg.max_sessions > 0 && static_cast<int>(sessions_.size()) >= g_cfg.max_sessions) {
+        const auto managed = std::count_if(sessions_.begin(), sessions_.end(), [](const auto& session) {
+            return !session.discovered;
+        });
+        if (g_cfg.max_sessions > 0 && managed >= g_cfg.max_sessions) {
             err = "session limit reached (" + std::to_string(g_cfg.max_sessions) +
                   "); delete an old one first";
             return false;
@@ -325,8 +357,14 @@ public:
     bool remove(const std::string& name, std::string& id_out) {
         std::lock_guard<std::mutex> lk(mtx_);
         for (auto it = sessions_.begin(); it != sessions_.end(); ++it) {
-            if (it->name == name) {
+            if (!it->hidden && it->name == name) {
                 id_out = it->id;
+                if (it->discovered) {
+                    it->hidden = true;
+                    if (save()) return true;
+                    it->hidden = false;
+                    return false;
+                }
                 sessions_.erase(it);
                 save();
                 return true;
@@ -359,7 +397,7 @@ public:
 private:
     SessionInfo* find(const std::string& name) {
         for (auto& s : sessions_)
-            if (s.name == name) return &s;
+            if (!s.hidden && s.name == name) return &s;
         return nullptr;
     }
 
@@ -380,6 +418,8 @@ private:
             s.last_used = item.value("last_used", "");
             s.codex_thread_id = item.value("codex_thread_id", "");
             s.codex_thread_provisional = item.value("codex_thread_provisional", false);
+            s.hidden = item.value("codex_hidden", false);
+            s.discovered = s.hidden;
             sessions_.push_back(s);
         }
     }
@@ -387,11 +427,13 @@ private:
     bool save() {
         json j = json::array();
         for (auto& s : sessions_) {
+            if (s.discovered && !s.hidden) continue;
             json entry = {{"name", s.name}, {"id", s.id}, {"created", s.created}, {"last_used", s.last_used}};
             if (!s.codex_thread_id.empty()) {
                 entry["codex_thread_id"] = s.codex_thread_id;
                 entry["codex_thread_provisional"] = s.codex_thread_provisional;
             }
+            if (s.hidden) entry["codex_hidden"] = true;
             j.push_back(std::move(entry));
         }
         const auto tmp = path_ + ".tmp";
@@ -567,10 +609,71 @@ std::shared_ptr<std::mutex> get_session_lock(const std::string& id) {
     return m;
 }
 
+fs::path codex_workdir_in_scope(const fs::path& root, const fs::path& saved) {
+    if (!saved.is_absolute()) return {};
+    std::error_code ec;
+    const auto resolved = fs::canonical(saved, ec);
+    if (ec || !fs::is_directory(resolved, ec) || ec) return {};
+    const auto relative = resolved.lexically_relative(root);
+    if (relative.empty() || *relative.begin() == "..") return {};
+    return resolved;
+}
+
+void discover_codex_sessions(Registry& reg) {
+    static std::mutex refresh_mutex;
+    std::lock_guard<std::mutex> lk(refresh_mutex);
+    codex_backend::Connection connection(g_cfg.codex_binary, 5);
+    connection.initialize();
+    const auto root = fs::current_path();
+    json options = {{"currentAccountOnly", true}, {"sortKey", "updated_at"}};
+    if (!g_cfg.codex_discover_recursively) options["cwd"] = root.string();
+    std::vector<SessionInfo> threads;
+    while (true) {
+        const auto page = codex_backend::Connection::result(connection.request("thread/list", options));
+        for (const auto& thread : page.at("data")) {
+            SessionInfo session;
+            if (g_cfg.codex_discover_recursively) {
+                const auto workdir = codex_workdir_in_scope(root, thread.at("cwd").get<std::string>());
+                if (workdir.empty()) continue;
+                session.workdir = workdir.string();
+            }
+            session.id = thread.at("id").get<std::string>();
+            session.codex_thread_id = session.id;
+            session.discovered = true;
+            const auto& name = thread.at("name");
+            session.name = "Codex thread " + session.id;
+            session.title = name.is_string() ? name.get<std::string>() : "";
+            if (session.title.empty()) session.title = "Untitled Codex session";
+            session.created = time_iso(thread.at("createdAt").get<std::time_t>());
+            session.last_used = time_iso(thread.at("updatedAt").get<std::time_t>());
+            threads.push_back(std::move(session));
+        }
+        const auto& cursor = page.at("nextCursor");
+        if (cursor.is_null()) break;
+        if (options.contains("cursor") && options.at("cursor") == cursor)
+            throw std::runtime_error("Codex returned the same thread cursor twice");
+        options["cursor"] = cursor;
+    }
+    reg.refresh_discovered(std::move(threads));
+}
+
 json handle_list(Registry& reg) {
+    if (g_cfg.backend == "codex" && g_cfg.codex_discover_sessions) {
+        try {
+            discover_codex_sessions(reg);
+        } catch (const std::exception& e) {
+            g_logger->log({{"event", "codex_discovery_failed"}, {"error", e.what()}});
+        }
+    }
     json arr = json::array();
-    for (auto& s : reg.list())
-        arr.push_back({{"name", s.name}, {"id", s.id}, {"created", s.created}, {"last_used", s.last_used}});
+    for (const auto& s : reg.list()) {
+        json entry = {{"name", s.name}, {"id", s.id}, {"created", s.created}, {"last_used", s.last_used}};
+        if (s.discovered) {
+            entry["title"] = s.title;
+            entry["discovered"] = true;
+        }
+        arr.push_back(std::move(entry));
+    }
     return {{"ok", true}, {"sessions", arr}};
 }
 
@@ -588,7 +691,7 @@ json handle_delete(Registry& reg, const std::string& name) {
     std::lock_guard<std::mutex> lk(*lock);
     const auto session = reg.get_session(name);
     if (session.id != id) return {{"ok", false}, {"error", "no such session"}};
-    if (g_cfg.backend == "codex" && !session.codex_thread_id.empty()) {
+    if (g_cfg.backend == "codex" && !session.discovered && !session.codex_thread_id.empty()) {
         try {
             codex_backend::Connection connection(g_cfg.codex_binary, g_cfg.codex_timeout_sec);
             connection.initialize();
@@ -625,9 +728,26 @@ json prompt_codex(Registry& reg, SessionInfo session, const std::string& text) {
     try {
         codex_backend::Connection connection(g_cfg.codex_binary, g_cfg.codex_timeout_sec);
         connection.initialize();
-        const auto cwd = fs::current_path().string();
-        json options = {{"cwd", cwd}, {"approvalPolicy", "never"}, {"sandbox", "workspace-write"}};
+        const auto root = fs::current_path();
+        auto cwd = root.string();
         std::string thread_id = session.codex_thread_id;
+        if (g_cfg.codex_discover_recursively && !thread_id.empty()) {
+            auto saved = session.workdir;
+            if (saved.empty()) {
+                const auto response = connection.request("thread/read",
+                    {{"threadId", thread_id}, {"includeTurns", false}});
+                if (session.codex_thread_provisional && codex_backend::Connection::missing_thread(response))
+                    saved = cwd;
+                else
+                    saved = codex_backend::Connection::result(response).at("thread").at("cwd").get<std::string>();
+            }
+            const auto workdir = codex_workdir_in_scope(root, saved);
+            if (workdir.empty()) throw std::runtime_error("saved working directory is outside the profile or unavailable");
+            cwd = workdir.string();
+        }
+        json options = {{"cwd", cwd}, {"approvalPolicy", "never"}, {"sandbox", "workspace-write"},
+                        {"developerInstructions", "This conversation is running through remclaude. "
+                         "Skip the local interactive Codex session naming prompts here."}};
         if (!thread_id.empty()) {
             auto resume = options;
             resume["threadId"] = thread_id;
@@ -831,6 +951,8 @@ bool load_config(const std::string& path, std::string& err) {
     g_cfg.backend = j.value("backend", g_cfg.backend);
     g_cfg.codex_binary = j.value("codex_binary", g_cfg.codex_binary);
     g_cfg.codex_timeout_sec = j.value("codex_timeout_sec", g_cfg.codex_timeout_sec);
+    g_cfg.codex_discover_sessions = j.value("codex_discover_sessions", g_cfg.codex_discover_sessions);
+    g_cfg.codex_discover_recursively = j.value("codex_discover_recursively", g_cfg.codex_discover_recursively);
     if (g_cfg.backend != "claude" && g_cfg.backend != "codex") {
         err = "backend must be claude or codex";
         return false;

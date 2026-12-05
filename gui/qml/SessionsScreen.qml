@@ -15,6 +15,8 @@ Item {
     readonly property color danger:      "#5a3a3a"
 
     property string pendingDelete: ""
+    property string pendingTitle: ""
+    property bool pendingHide: false
 
     Rectangle { anchors.fill: parent; color: bg }
 
@@ -143,7 +145,7 @@ Item {
                         Layout.fillWidth: true
                         spacing: 2
                         Label {
-                            text: modelData.name
+                            text: modelData.title || modelData.name
                             color: textPrimary
                             font.pixelSize: 15
                             elide: Text.ElideRight
@@ -161,6 +163,8 @@ Item {
                         enabled: !remote.busy
                         onClicked: {
                             screen.pendingDelete = modelData.name
+                            screen.pendingTitle = modelData.title || modelData.name
+                            screen.pendingHide = modelData.discovered === true
                             confirmDelete.open()
                         }
                         implicitWidth: 44
@@ -188,9 +192,10 @@ Item {
         standardButtons: Dialog.Yes | Dialog.Cancel
         contentItem: Label {
             wrapMode: Text.WordWrap
-            textFormat: Text.StyledText
-            text: "<b>Delete session?</b><br><br>“" + screen.pendingDelete +
-                  "” and its transcript will be deleted on the server."
+            textFormat: Text.PlainText
+            text: screen.pendingHide
+                  ? "Hide “" + screen.pendingTitle + "” from " + Qt.application.displayName + "?"
+                  : "Delete “" + screen.pendingTitle + "” and its transcript from the server?"
         }
         onAccepted: remote.deleteSession(screen.pendingDelete)
     }
