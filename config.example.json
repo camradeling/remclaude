@@ -3,6 +3,7 @@
   "port": 8765,
   "token": "REPLACE_WITH_A_LONG_RANDOM_TOKEN",
   "backend": "claude",
+  "codex_network_access": false,
 
   "project_workdir": "/home/youruser/remclaude-workdir",
   "registry_path": "/var/lib/remai/sessions.json",

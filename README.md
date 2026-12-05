@@ -120,6 +120,10 @@ Discovered threads use their Codex titles, and selecting one resumes the
 original thread. Hiding a discovered thread from remclaude preserves its
 Codex history. Set `"codex_discover_sessions": false` to disable discovery.
 
+Set `"codex_network_access": true` to allow Codex turn commands to use the
+network, including local service sockets. It defaults to `false`. Codex
+continues to run with the workspace-write filesystem policy.
+
 To use one Codex profile for several projects, set `project_workdir` to
 their common parent directory and set `"codex_discover_recursively": true`.
 The list includes saved sessions from that directory and its subdirectories.
@@ -250,9 +254,12 @@ Notes:
 - The server's SSH host key is trusted on first use and stored in
   `<data dir>/known_hosts`. If the key later changes, the app refuses to
   connect and tells you which entry to remove.
-- Chat history is kept **locally**, one JSON file per session in
-  `<data dir>/history/<profile id>/`, because the server has no history
-  command. Deleting a session in the app deletes its local history too.
+- The GUI caches chat history in one JSON file per session under
+  `<data dir>/history/<profile id>/`. For Codex sessions, a compatible Remai
+  server supplies the saved transcript, including prompts and replies from
+  native Codex sessions. The GUI refreshes it when you open the session and
+  periodically while the profile is active. Claude sessions and older servers
+  use the local cache. Deleting a session in the app removes its local cache.
   Deleting a profile deletes its history and its `profiles/<id>/` folder,
   but never touches its sessions on the server.
 - Profiles are stored in `<data dir>/profiles.json`, which holds no

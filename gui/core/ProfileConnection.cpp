@@ -69,7 +69,7 @@ QString ProfileConnection::takeUnseenError()
 bool ProfileConnection::isSilent(const QString& tag) const
 {
     return tag == QLatin1String("results") || tag == QLatin1String("ack") ||
-           tag == QLatin1String("list-quiet");
+           tag == QLatin1String("list-quiet") || tag.startsWith(QLatin1String("history:"));
 }
 
 void ProfileConnection::setVisiblePending(int delta)
@@ -169,7 +169,9 @@ void ProfileConnection::onConnectedChanged(bool c)
 
 void ProfileConnection::onHeartbeat()
 {
-    if (m_wantConnected && !busy()) collectResults();
+    if (!m_wantConnected || busy()) return;
+    collectResults();
+    if (m_active) refreshHistory();
 }
 
 void ProfileConnection::cancel()
@@ -219,6 +221,19 @@ void ProfileConnection::deleteSession(const QString& name)
 void ProfileConnection::selectSession(const QString& name)
 {
     setCurrent(name);
+    refreshHistory();
+}
+
+void ProfileConnection::refreshHistory()
+{
+    if (m_current.isEmpty() || m_token.isEmpty() || m_pending.values().contains(m_current)) return;
+    for (const auto& row : m_sessions) {
+        const auto session = row.toMap();
+        if (session.value("name").toString() != m_current) continue;
+        if (session.value("history").toBool())
+            send(QStringLiteral("history:") + m_current, {{"cmd", "history"}, {"name", m_current}});
+        return;
+    }
 }
 
 void ProfileConnection::sendMessage(const QString& text)
@@ -243,6 +258,16 @@ void ProfileConnection::onReply(const QString& tag, const QJsonObject& resp)
 {
     if (!isSilent(tag)) setVisiblePending(-1);
     const bool ok = resp.value("ok").toBool();
+
+    if (tag.startsWith(QLatin1String("history:"))) {
+        if (!ok || tag.mid(8) != m_current || m_pending.values().contains(m_current)) return;
+        const auto messages = resp.value("messages").toArray().toVariantList();
+        if (messages.isEmpty() || messages == m_messages) return;
+        m_messages = messages;
+        saveHistory();
+        emit messagesChanged();
+        return;
+    }
 
     if (tag == QLatin1String("results")) {
         if (!ok) {
@@ -341,6 +366,7 @@ void ProfileConnection::onReply(const QString& tag, const QJsonObject& resp)
                     break;
                 }
         }
+        refreshHistory();
     } else if (tag.startsWith(QLatin1String("create:"))) {
         setCurrent(resp.value("name").toString(tag.mid(7)));
         refreshSessions();

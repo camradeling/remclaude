@@ -93,10 +93,11 @@ public:
         return message.at("result");
     }
 
-    json prompt(const std::string& thread_id, const std::string& cwd, const std::string& text) {
+    json prompt(const std::string& thread_id, const std::string& cwd, const std::string& text,
+                bool network_access) {
         auto initial = result(request("turn/start", {
             {"threadId", thread_id}, {"cwd", cwd}, {"approvalPolicy", "never"},
-            {"sandboxPolicy", {{"type", "workspaceWrite"}}},
+            {"sandboxPolicy", {{"type", "workspaceWrite"}, {"networkAccess", network_access}}},
             {"input", json::array({{{"type", "text"}, {"text", text}}})}
         }));
         const auto turn_id = initial.at("turn").at("id").get<std::string>();

@@ -81,6 +81,7 @@ private:
     void    send(const QString& tag, QJsonObject req);
     bool    isSilent(const QString& tag) const;
     void    collectResults();
+    void    refreshHistory();
     void    deliver(const QString& session, const QJsonObject& resp, bool recovered);
     void    appendToHistoryFile(const QString& session, const QVariantMap& msg) const;
     void    push(const QString& role, const QString& text);
