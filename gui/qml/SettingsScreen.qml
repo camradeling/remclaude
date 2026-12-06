@@ -22,17 +22,11 @@ Item {
 
     Rectangle { anchors.fill: parent; color: bg }
 
-    component ActionButton: Button {
-        property color fill: accent
-        Layout.fillWidth: true
-        contentItem: Label {
-            text: parent.text
-            color: textPrimary
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            font.pixelSize: 14
-        }
-        background: Rectangle { radius: 8; color: parent.enabled ? parent.fill : "#3a3a4e" }
+
+    component SettingsButton: ActionButton {
+        Layout.alignment: Qt.AlignHCenter
+        Layout.preferredWidth: Math.min(180, col.width)
+        Layout.preferredHeight: 56
     }
 
     Flickable {
@@ -44,8 +38,8 @@ Item {
 
         ColumnLayout {
             id: col
-            x: 24; y: 24
-            width: screen.width - 48
+            x: 16; y: 20
+            width: screen.width - 32
             spacing: 10
 
             Label {
@@ -71,7 +65,7 @@ Item {
                     Label {
                         text: cur.name || ""
                         color: textPrimary
-                        font.pixelSize: 16
+                        font.pixelSize: 18
                         font.bold: true
                         elide: Text.ElideRight
                         Layout.fillWidth: true
@@ -103,7 +97,7 @@ Item {
                 font.pixelSize: 13
             }
 
-            ActionButton {
+            SettingsButton {
                 visible: profiles.count > 0
                 text: remote.connected ? "Reconnect" : "Connect"
                 enabled: !remote.busy
@@ -113,31 +107,29 @@ Item {
                 }
             }
 
-            ActionButton {
+            SettingsButton {
                 visible: remote.connected
                 text: "Disconnect"
-                fill: "#4a4a5e"
                 onClicked: remote.disconnectFromServer()
             }
 
-            ActionButton {
-                text: profiles.count > 0 ? "Edit this profile" : "Create a profile"
-                fill: profiles.count > 0 ? "#4a4a5e" : accent
+            SettingsButton {
+                text: profiles.count > 0 ? "Edit profile" : "Create profile"
                 onClicked: screen.editProfile(profiles.currentId)
             }
 
-            ActionButton {
+            SettingsButton {
                 text: "All profiles…"
-                fill: "#4a4a5e"
                 onClicked: screen.openProfiles()
             }
 
             Rectangle { Layout.fillWidth: true; height: 1; color: surface }
 
-            ActionButton {
-                text: "Clear local history of this session"
+            SettingsButton {
+                text: "Clear history"
+                Accessible.description: "Clear this session’s local history"
                 enabled: remote.currentSession !== ""
-                fill: "#5a3a3a"
+                destructive: true
                 onClicked: {
                     remote.clearHistory()
                     screen.done()

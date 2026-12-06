@@ -33,16 +33,10 @@ Item {
                 color: textPrimary
                 Layout.fillWidth: true
             }
-            ToolButton {
+            ActionButton {
+                text: "Refresh"
                 enabled: remote.connected && !remote.busy
                 onClicked: remote.refreshSessions()
-                contentItem: Label {
-                    text: "Refresh"; font.pixelSize: 13
-                    color: parent.enabled ? textPrimary : textDim
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                }
-                background: Rectangle { color: "transparent" }
             }
         }
 
@@ -50,22 +44,24 @@ Item {
         Rectangle {
             visible: profiles.count > 0
             Layout.fillWidth: true
-            height: 40
-            radius: 8
-            color: profMouse.pressed ? "#34345a" : surface
-            MouseArea { id: profMouse; anchors.fill: parent; onClicked: screen.switchProfile() }
+            implicitHeight: 60
+            radius: 12
+            color: surface
             RowLayout {
                 anchors { fill: parent; leftMargin: 12; rightMargin: 12 }
                 Label { text: "Profile:"; color: textDim; font.pixelSize: 13 }
                 Label {
                     text: profiles.current.name || ""
                     color: textPrimary
-                    font.pixelSize: 14
+                    font.pixelSize: 17
                     font.bold: true
                     elide: Text.ElideRight
                     Layout.fillWidth: true
                 }
-                Label { text: "switch"; color: accent; font.pixelSize: 12 }
+                ActionButton {
+                    text: "Switch"
+                    onClicked: screen.switchProfile()
+                }
             }
         }
 
@@ -79,6 +75,8 @@ Item {
             TextField {
                 id: newName
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                Layout.preferredHeight: 52
                 placeholderText: "New session name"
                 enabled: remote.connected
                 color: textPrimary
@@ -93,8 +91,9 @@ Item {
                 Keys.onReturnPressed: createBtn.clicked()
             }
 
-            Button {
+            ActionButton {
                 id: createBtn
+                text: "Create"
                 enabled: remote.connected && !remote.busy && (newName.text + newName.preeditText).trim() !== ""
                 onClicked: {
                     if (!enabled) return
@@ -103,12 +102,6 @@ Item {
                     newName.clear()
                     screen.done()
                 }
-                contentItem: Label {
-                    text: "Create"; color: textPrimary; font.pixelSize: 14
-                    horizontalAlignment: Text.AlignHCenter
-                    verticalAlignment: Text.AlignVCenter
-                }
-                background: Rectangle { radius: 8; color: createBtn.enabled ? accent : "#3a3a4e" }
             }
         }
 
@@ -124,7 +117,7 @@ Item {
 
             delegate: Rectangle {
                 width: list.width
-                height: 56
+                height: 62
                 radius: 8
                 readonly property bool isCurrent: modelData.name === remote.currentSession
                 color: isCurrent ? "#34345a" : surface
@@ -159,7 +152,8 @@ Item {
                             Layout.fillWidth: true
                         }
                     }
-                    ToolButton {
+                    ActionButton {
+                        Accessible.name: modelData.discovered ? "Hide session" : "Delete session"
                         enabled: !remote.busy
                         onClicked: {
                             screen.pendingDelete = modelData.name
@@ -168,8 +162,7 @@ Item {
                             confirmDelete.open()
                         }
                         implicitWidth: 44
-                        contentItem: Item { Icon { anchors.centerIn: parent; kind: "close"; color: textDim } }
-                        background: Rectangle { color: "transparent" }
+                        contentItem: Item { Icon { anchors.centerIn: parent; kind: "close"; color: parent.parent.enabled ? textPrimary : textDim } }
                     }
                 }
             }
@@ -184,14 +177,14 @@ Item {
         }
     }
 
-    Dialog {
+    ConfirmDialog {
         id: confirmDelete
-        anchors.centerIn: parent
-        width: Math.min(parent.width - 40, 340)
-        modal: true
-        standardButtons: Dialog.Yes | Dialog.Cancel
+        confirmText: screen.pendingHide ? "Hide" : "Delete"
+        destructive: !screen.pendingHide
         contentItem: Label {
             wrapMode: Text.WordWrap
+            color: screen.textPrimary
+            font.pixelSize: 14
             textFormat: Text.PlainText
             text: screen.pendingHide
                   ? "Hide “" + screen.pendingTitle + "” from " + Qt.application.displayName + "?"

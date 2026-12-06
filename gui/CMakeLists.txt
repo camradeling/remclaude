@@ -70,6 +70,8 @@ set(REMCLAUDE_CORE_SOURCES
 )
 set(REMCLAUDE_QML_FILES
     ${CMAKE_CURRENT_SOURCE_DIR}/qml/ChatScreen.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/qml/ActionButton.qml
+    ${CMAKE_CURRENT_SOURCE_DIR}/qml/ConfirmDialog.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/qml/VoiceComboBox.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/qml/SessionsScreen.qml
     ${CMAKE_CURRENT_SOURCE_DIR}/qml/SettingsScreen.qml

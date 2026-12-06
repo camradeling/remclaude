@@ -80,29 +80,17 @@ Item {
         Layout.fillWidth: true
         color: textPrimary
         placeholderTextColor: textDim
-        font.pixelSize: 13
+        font.pixelSize: 14
         selectByMouse: true
         inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
         background: Rectangle {
-            radius: 6
+            radius: 8
             color: surface
             border.color: parent.activeFocus ? accent : "#44445a"
             border.width: 1
         }
     }
 
-    component ActionButton: Button {
-        property color fill: accent
-        Layout.fillWidth: true
-        contentItem: Label {
-            text: parent.text
-            color: textPrimary
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            font.pixelSize: 14
-        }
-        background: Rectangle { radius: 8; color: parent.enabled ? parent.fill : "#3a3a4e" }
-    }
 
     // Hidden helper for copying text to the clipboard from QML.
     TextEdit { id: clip; visible: false }
@@ -123,12 +111,9 @@ Item {
 
             RowLayout {
                 Layout.fillWidth: true
-                ToolButton {
-                    implicitWidth: 40
+                ActionButton {
+                    text: "Back"
                     onClicked: screen.done()
-                    contentItem: Label { text: "‹"; color: textPrimary; font.pixelSize: 26
-                                         horizontalAlignment: Text.AlignHCenter }
-                    background: Rectangle { color: "transparent" }
                 }
                 Label {
                     text: isNew ? "New profile" : "Edit profile"
@@ -140,7 +125,12 @@ Item {
             }
 
             FieldLabel { text: "Name" }
-            Field { id: nameField; placeholderText: "home, work-box :8766, …" }
+            Field {
+                id: nameField
+                placeholderText: "home, work-box :8766, …"
+                font.pixelSize: 17
+                font.bold: true
+            }
 
             Rectangle { Layout.fillWidth: true; height: 1; color: surface }
 
@@ -214,23 +204,23 @@ Item {
                         color: textPrimary
                         font.pixelSize: 11
                     }
-                    ToolButton {
+                    ActionButton {
+                        text: "Copy"
                         onClicked: screen.copy(profiles.profileDir(profileId))
-                        contentItem: Label { text: "Copy"; color: accent; font.pixelSize: 12 }
-                        background: Rectangle { color: "transparent" }
                     }
                 }
             }
 
             ActionButton {
+                Layout.fillWidth: true
                 text: isNew ? "Create profile" : (isCurrent ? "Save and connect" : "Save")
                 onClicked: screen.save()
             }
 
             ActionButton {
+                Layout.fillWidth: true
                 visible: !isNew && !isCurrent
                 text: "Switch to this profile"
-                fill: "#4a4a5e"
                 onClicked: {
                     profiles.setCurrent(profileId)
                     screen.done()
@@ -238,22 +228,22 @@ Item {
             }
 
             ActionButton {
+                Layout.fillWidth: true
                 visible: !isNew
                 text: "Delete profile"
-                fill: "#5a3a3a"
+                destructive: true
                 onClicked: confirmDelete.open()
             }
         }
     }
 
-    Dialog {
+    ConfirmDialog {
         id: confirmSave
-        anchors.centerIn: parent
-        width: Math.min(parent.width - 40, 340)
-        modal: true
-        standardButtons: Dialog.Yes | Dialog.Cancel
+        confirmText: "Reconnect"
         contentItem: Label {
             wrapMode: Text.WordWrap
+            color: screen.textPrimary
+            font.pixelSize: 14
             textFormat: Text.StyledText
             text: "<b>Reconnect this profile?</b><br><br>A prompt is still running. It " +
                   "will finish on the server and the reply is collected after reconnecting."
@@ -261,14 +251,14 @@ Item {
         onAccepted: profiles.update(profileId, fields())
     }
 
-    Dialog {
+    ConfirmDialog {
         id: confirmDelete
-        anchors.centerIn: parent
-        width: Math.min(parent.width - 40, 340)
-        modal: true
-        standardButtons: Dialog.Yes | Dialog.Cancel
+        confirmText: "Delete"
+        destructive: true
         contentItem: Label {
             wrapMode: Text.WordWrap
+            color: screen.textPrimary
+            font.pixelSize: 14
             textFormat: Text.StyledText
             text: "<b>Delete profile “" + nameField.text + "”?</b><br><br>Its local chat history " +
                   "and its folder (including any key and token in it) are deleted from this " +

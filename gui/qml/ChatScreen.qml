@@ -33,13 +33,28 @@ ApplicationWindow {
         const prompt = inputField.text.trim()
         if (prompt.length === 0)
             return
+        selectionMenu.close()
         remote.sendMessage(prompt)
         inputField.clear()
+    }
+
+    function openSelection(editor, point, editable) {
+        if (selectionMenu.editor && selectionMenu.editor !== editor)
+            selectionMenu.editor.deselect()
+        editor.cursorPosition = editor.positionAt(point.x, point.y)
+        editor.selectWord()
+        selectionMenu.editor = editor
+        selectionMenu.editableDraft = editable
+        const location = editor.mapToItem(root.contentItem, point.x, point.y)
+        selectionMenu.x = location.x - selectionMenu.width / 2
+        selectionMenu.y = location.y - selectionMenu.implicitHeight - 12
+        selectionMenu.open()
     }
 
     function startVoice(model, language) {
         if (!canEditDraft)
             return
+        selectionMenu.close()
         Qt.inputMethod.commit()
         Qt.inputMethod.hide()
         inputField.focus = false
@@ -49,6 +64,14 @@ ApplicationWindow {
     }
 
     color: root.bg
+    palette.window: root.surface
+    palette.base: root.bg
+    palette.text: root.textPrimary
+    palette.windowText: root.textPrimary
+    palette.button: "#3a4a64"
+    palette.buttonText: root.textPrimary
+    palette.placeholderText: root.textDim
+    palette.highlight: root.accent
 
     // Avoid Connections targeting a C++ context property (noisy Qt 6.2 warning).
     Component.onCompleted: {
@@ -59,8 +82,14 @@ ApplicationWindow {
                 return
             inputField.text = inputField.text.trim() ? inputField.text + " " + text : text
         })
-        remote.currentSessionChanged.connect(function() { voice.cancel() })
-        profiles.currentChanged.connect(function() { voice.cancel() })
+        remote.currentSessionChanged.connect(function() {
+            selectionMenu.close()
+            voice.cancel()
+        })
+        profiles.currentChanged.connect(function() {
+            selectionMenu.close()
+            voice.cancel()
+        })
         if (profiles.count === 0)
             openSettings("editor", "")
     }
@@ -81,18 +110,34 @@ ApplicationWindow {
                 anchors { fill: parent; margins: 8 }
                 spacing: 6
 
-                Label {
-                    text: {
-                        const name = remote.currentSession
-                        const session = remote.sessions.find(row => row.name === name)
-                        return (session && session.title) || name || Qt.application.displayName
-                    }
-                    font.pixelSize: 20
-                    font.bold: true
-                    color: root.textPrimary
-                    elide: Text.ElideRight
+                Rectangle {
                     Layout.fillWidth: true
-                    Layout.leftMargin: 4
+                    implicitHeight: 44
+                    radius: 10
+                    color: root.bg
+                    border.color: "#44445a"
+
+                    Rectangle {
+                        anchors { left: parent.left; verticalCenter: parent.verticalCenter; leftMargin: 10 }
+                        width: 3
+                        height: 22
+                        radius: 1.5
+                        color: root.accent
+                    }
+
+                    Label {
+                        anchors { fill: parent; leftMargin: 22; rightMargin: 12 }
+                        text: {
+                            const name = remote.currentSession
+                            const session = remote.sessions.find(row => row.name === name)
+                            return (session && session.title) || name || Qt.application.displayName
+                        }
+                        font.pixelSize: 20
+                        font.bold: true
+                        color: root.textPrimary
+                        verticalAlignment: Text.AlignVCenter
+                        elide: Text.ElideRight
+                    }
                 }
 
                 RowLayout {
@@ -124,7 +169,8 @@ ApplicationWindow {
                             Label {
                                 text: profiles.current.name || ""
                                 color: root.textPrimary
-                                font.pixelSize: 13
+                                font.pixelSize: 17
+                                font.bold: true
                                 elide: Text.ElideRight
                                 Layout.fillWidth: true
                             }
@@ -191,6 +237,11 @@ ApplicationWindow {
             }
 
             Timer { id: scrollIdle; interval: 1600 }
+
+            TapHandler {
+                gesturePolicy: TapHandler.DragThreshold
+                onTapped: selectionMenu.close()
+            }
 
             Item {
                 id: scrollRail
@@ -285,15 +336,7 @@ ApplicationWindow {
                             onLongPressed: {
                                 if (messageList.moving)
                                     return
-                                bubbleText.cursorPosition = bubbleText.positionAt(point.position.x, point.position.y)
-                                bubbleText.selectWord()
-                                if (bubbleText.selectedText.length === 0)
-                                    bubbleText.selectAll()
-                                selectionMenu.editor = bubbleText
-                                const location = bubbleText.mapToItem(root.contentItem, point.position.x, point.position.y)
-                                selectionMenu.x = location.x - selectionMenu.width / 2
-                                selectionMenu.y = location.y - selectionMenu.height - 12
-                                selectionMenu.open()
+                                root.openSelection(bubbleText, point.position, false)
                             }
                         }
                     }
@@ -351,6 +394,7 @@ ApplicationWindow {
                 spacing: 8
 
                 ScrollView {
+                    id: promptScroll
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     Layout.preferredHeight: inputField.editorHeight
@@ -358,6 +402,11 @@ ApplicationWindow {
                     contentWidth: availableWidth
                     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
                     ScrollBar.vertical.policy: ScrollBar.AsNeeded
+                    Binding {
+                        target: promptScroll.contentItem
+                        property: "flickableDirection"
+                        value: Flickable.VerticalFlick
+                    }
 
                     PromptEditor {
                         id: inputField
@@ -373,6 +422,16 @@ ApplicationWindow {
                             color: root.bg
                             border.color: inputField.activeFocus ? root.accent : "#44445a"
                             border.width: 1
+                        }
+
+                        TapHandler {
+                            acceptedDevices: PointerDevice.TouchScreen | PointerDevice.Stylus
+                            gesturePolicy: TapHandler.DragThreshold
+                            onTapped: selectionMenu.close()
+                            onLongPressed: {
+                                if (!promptScroll.contentItem.moving)
+                                    root.openSelection(inputField, point.position, true)
+                            }
                         }
 
                         // Let the compositor see bare modifier presses (layout switching).
@@ -406,6 +465,7 @@ ApplicationWindow {
                         }
                         const models = voice.models()
                         if (models.length > 0) {
+                            selectionMenu.close()
                             modelPicker.model = models
                             modelDialog.open()
                         } else
@@ -446,7 +506,7 @@ ApplicationWindow {
         onAccepted: root.startVoice(modelPicker.currentText, languagePicker.currentValue)
         contentItem: ColumnLayout {
             spacing: 10
-            Label { text: "Voice input"; color: root.textPrimary; font.bold: true; font.pixelSize: 18 }
+            Label { text: "Voice input"; color: root.textPrimary; font.bold: true; font.pixelSize: 20 }
             Label { text: "Language"; color: root.textPrimary }
             VoiceComboBox {
                 id: languagePicker
@@ -480,31 +540,12 @@ ApplicationWindow {
         wrapMode: TextEdit.Wrap
         textFormat: TextEdit.PlainText
         selectByMouse: true
+        inputMethodHints: Qt.ImhNoEditMenu
         leftPadding: 12
         rightPadding: 14
         topPadding: 15
         bottomPadding: 15
     }
-
-    component ActionButton: Button {
-        id: action
-        implicitWidth: 76
-        implicitHeight: 52
-        contentItem: Label {
-            text: action.text
-            color: action.enabled ? root.textPrimary : root.textDim
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            font.pixelSize: 16
-            font.bold: true
-        }
-        background: Rectangle {
-            radius: 12
-            color: action.down ? "#4d6080" : action.enabled ? "#3a4a64" : root.bg
-            border.color: action.visualFocus ? root.accent : "#44445a"
-        }
-    }
-
 
     component DialogSurface: Rectangle {
         radius: 14
@@ -517,18 +558,23 @@ ApplicationWindow {
         parent: root.contentItem
         padding: 10
         margins: 8
+        closePolicy: Popup.CloseOnEscape
         property var editor: null
+        property bool editableDraft: false
         onClosed: {
             if (editor)
                 editor.deselect()
             editor = null
         }
         background: DialogSurface {}
-        contentItem: RowLayout {
-            spacing: 8
+        contentItem: GridLayout {
+            columns: 2
+            rowSpacing: 8
+            columnSpacing: 8
             ActionButton {
                 implicitWidth: 96
                 text: "Copy"
+                enabled: !!selectionMenu.editor && selectionMenu.editor.selectedText.length > 0
                 onClicked: {
                     if (selectionMenu.editor)
                         selectionMenu.editor.copy()
@@ -542,6 +588,79 @@ ApplicationWindow {
                     if (selectionMenu.editor)
                         selectionMenu.editor.selectAll()
                 }
+            }
+            ActionButton {
+                implicitWidth: 96
+                visible: selectionMenu.editableDraft
+                enabled: !!selectionMenu.editor && selectionMenu.editor.selectedText.length > 0
+                text: "Cut"
+                onClicked: {
+                    selectionMenu.editor.cut()
+                    selectionMenu.close()
+                }
+            }
+            ActionButton {
+                implicitWidth: 96
+                visible: selectionMenu.editableDraft
+                enabled: !!selectionMenu.editor && selectionMenu.editor.canPaste
+                text: "Paste"
+                onClicked: {
+                    selectionMenu.editor.paste()
+                    selectionMenu.close()
+                }
+            }
+        }
+    }
+
+    SelectionHandle { first: true }
+    SelectionHandle { first: false }
+
+    component SelectionHandle: Item {
+        id: handle
+        required property bool first
+        readonly property var editor: selectionMenu.editor
+        readonly property bool hasSelection: selectionMenu.visible && !selectionMenu.editableDraft &&
+                                             !!editor && editor.selectionStart < editor.selectionEnd
+        readonly property point marker: {
+            if (!hasSelection)
+                return Qt.point(0, 0)
+            const rect = editor.positionToRectangle(first ? editor.selectionStart : editor.selectionEnd)
+            return editor.mapToItem(parent, rect.x, rect.y + rect.height)
+        }
+        parent: root.contentItem
+        visible: hasSelection
+        z: 3
+        x: marker.x - width / 2
+        y: marker.y - 8
+        width: 36
+        height: 38
+
+        Rectangle {
+            anchors { top: parent.top; topMargin: 6; horizontalCenter: parent.horizontalCenter }
+            width: 3
+            height: 10
+            color: root.accent
+        }
+        Rectangle {
+            anchors { top: parent.top; topMargin: 13; horizontalCenter: parent.horizontalCenter }
+            width: 17
+            height: 17
+            radius: width / 2
+            color: root.accent
+            border.color: root.bg
+        }
+        MouseArea {
+            anchors.fill: parent
+            preventStealing: true
+            onPositionChanged: function(mouse) {
+                if (!pressed || !handle.hasSelection)
+                    return
+                const point = mapToItem(handle.editor, mouse.x, mouse.y - 16)
+                const index = handle.editor.positionAt(point.x, point.y)
+                if (handle.first)
+                    handle.editor.select(Math.min(index, handle.editor.selectionEnd - 1), handle.editor.selectionEnd)
+                else
+                    handle.editor.select(handle.editor.selectionStart, Math.max(index, handle.editor.selectionStart + 1))
             }
         }
     }
@@ -595,7 +714,8 @@ ApplicationWindow {
     // ── Settings drawer (right) ──────────────────────────────────────────────
     Drawer {
         id: settingsDrawer
-        width: Math.min(440, root.width * 0.92)
+        width: settingsStack.depth <= 1 ? Math.min(330, root.width * 0.82)
+                                        : Math.min(440, root.width * 0.92)
         height: root.height
         edge: Qt.RightEdge
 
@@ -680,7 +800,7 @@ ApplicationWindow {
                             Label {
                                 text: modelData.name
                                 color: root.textPrimary
-                                font.pixelSize: 14
+                                font.pixelSize: 17
                                 font.bold: isCurrent
                                 elide: Text.ElideRight
                                 Layout.fillWidth: true
@@ -717,16 +837,13 @@ ApplicationWindow {
 
             Rectangle { Layout.fillWidth: true; height: 1; color: "#44445a" }
 
-            Button {
+            ActionButton {
                 Layout.fillWidth: true
-                flat: true
                 onClicked: {
                     switcher.close()
                     root.openSettings("profiles", "")
                 }
-                contentItem: Label { text: "Manage profiles…"; color: root.accent; font.pixelSize: 14
-                                     horizontalAlignment: Text.AlignHCenter }
-                background: Rectangle { color: "transparent" }
+                text: "Manage profiles…"
             }
         }
     }

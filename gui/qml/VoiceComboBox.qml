@@ -6,6 +6,8 @@ ComboBox {
     id: control
     Layout.minimumWidth: 0
     implicitHeight: 48
+    font.pixelSize: 16
+    font.bold: true
     leftPadding: 12
     rightPadding: 36
     indicator: Label {
@@ -17,6 +19,7 @@ ComboBox {
     }
     contentItem: Label {
         text: control.displayText
+        font: control.font
         color: control.palette.text
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
@@ -33,6 +36,7 @@ ComboBox {
             highlighted: index === control.highlightedIndex
             contentItem: Label {
                 text: control.textAt(index)
+                font: control.font
                 color: control.palette.text
                 verticalAlignment: Text.AlignVCenter
                 elide: Text.ElideRight

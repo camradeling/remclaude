@@ -10,6 +10,9 @@ Address the flaws identified in the current Remai client before resuming the [vo
 4. Put the session title on its own top row. Group Sessions, the profile switcher, and Settings in a second row with larger tap targets.
 5. Keep quick touch swipes in the transcript for scrolling. A long press selects text and opens **Copy** and **Select all**.
 6. Show a right-side scroll control with up and down buttons and a draggable position bar while the transcript scrolls. Hide it shortly after scrolling stops.
+7. Give the session title a distinct panel with an accent line. Increase profile-name text in the header, switcher, and profile screens.
+8. Use shared dark, rounded controls and consistent button typography across chat, sessions, profiles, settings, and confirmation dialogs. Narrow the settings drawer and use taller, centered action buttons. Label the local-history action **Clear history**.
+9. Keep scrolling in the prompt editor vertical. Use the shared dark buttons for prompt editing and the Sessions **Switch** action. Add drag handles to both ends of a transcript text selection.
 
 ## Work phases
 

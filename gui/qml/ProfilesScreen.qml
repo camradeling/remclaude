@@ -25,12 +25,9 @@ Item {
 
         RowLayout {
             Layout.fillWidth: true
-            ToolButton {
-                implicitWidth: 40
+            ActionButton {
+                text: "Back"
                 onClicked: screen.done()
-                contentItem: Label { text: "‹"; color: textPrimary; font.pixelSize: 26
-                                     horizontalAlignment: Text.AlignHCenter }
-                background: Rectangle { color: "transparent" }
             }
             Label {
                 text: "Profiles"
@@ -83,7 +80,8 @@ Item {
                         Label {
                             text: modelData.name
                             color: textPrimary
-                            font.pixelSize: 15
+                            font.pixelSize: 17
+                            font.bold: true
                             elide: Text.ElideRight
                             Layout.fillWidth: true
                         }
@@ -103,14 +101,14 @@ Item {
                         Label { id: badgeText; anchors.centerIn: parent; text: st.unread
                                 color: "#1e1e2e"; font.pixelSize: 11; font.bold: true }
                     }
-                    ToolButton {
+                    ActionButton {
                         implicitWidth: 44
+                        Accessible.name: "Profile actions"
                         onClicked: {
                             screen.menuId = modelData.id
                             rowMenu.popup()
                         }
-                        contentItem: Item { Icon { anchors.centerIn: parent; kind: "more"; color: textDim } }
-                        background: Rectangle { color: "transparent" }
+                        contentItem: Item { Icon { anchors.centerIn: parent; kind: "more"; color: textPrimary } }
                     }
                 }
             }
@@ -128,37 +126,50 @@ Item {
             }
         }
 
-        Button {
-            id: newBtn
+        ActionButton {
+            text: "New profile"
             Layout.fillWidth: true
             onClicked: screen.edit("")
-            contentItem: Label {
-                text: "+ New profile"; color: textPrimary; font.pixelSize: 14
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-            }
-            background: Rectangle { radius: 8; color: accent }
+        }
+    }
+
+    component ProfileMenuItem: MenuItem {
+        id: item
+        implicitHeight: 48
+        font.pixelSize: 16
+        font.bold: true
+        contentItem: Label {
+            text: item.text
+            font: item.font
+            color: screen.textPrimary
+            verticalAlignment: Text.AlignVCenter
+        }
+        background: Rectangle {
+            radius: 8
+            color: item.highlighted ? item.palette.button : screen.surface
         }
     }
 
     Menu {
         id: rowMenu
-        MenuItem { text: "Edit"; onTriggered: screen.edit(screen.menuId) }
-        MenuItem {
+        padding: 6
+        background: Rectangle { radius: 12; color: screen.surface; border.color: "#44445a" }
+        ProfileMenuItem { text: "Edit"; onTriggered: screen.edit(screen.menuId) }
+        ProfileMenuItem {
             text: "Duplicate"
             onTriggered: screen.edit(profiles.duplicate(screen.menuId))
         }
-        MenuItem { text: "Delete"; onTriggered: confirmDelete.open() }
+        ProfileMenuItem { text: "Delete"; onTriggered: confirmDelete.open() }
     }
 
-    Dialog {
+    ConfirmDialog {
         id: confirmDelete
-        anchors.centerIn: parent
-        width: Math.min(parent.width - 40, 340)
-        modal: true
-        standardButtons: Dialog.Yes | Dialog.Cancel
+        confirmText: "Delete"
+        destructive: true
         contentItem: Label {
             wrapMode: Text.WordWrap
+            color: screen.textPrimary
+            font.pixelSize: 14
             textFormat: Text.StyledText
             text: "<b>Delete profile “" + (profiles.profile(screen.menuId).name || "") + "”?</b><br><br>" +
                   "Its local chat history and its folder (including any key and token in it) " +
