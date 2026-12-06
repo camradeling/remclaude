@@ -26,6 +26,17 @@ ApplicationWindow {
     property string voiceProfile: ""
     property string voiceSession: ""
 
+    function sendDraft() {
+        if (!sendBtn.enabled)
+            return
+        Qt.inputMethod.commit()
+        const prompt = inputField.text.trim()
+        if (prompt.length === 0)
+            return
+        remote.sendMessage(prompt)
+        inputField.clear()
+    }
+
     function startVoice(model, language) {
         if (!canEditDraft)
             return
@@ -238,45 +249,60 @@ ApplicationWindow {
         // ── Input row ────────────────────────────────────────────────────────
         Rectangle {
             Layout.fillWidth: true
-            height: 56
+            implicitHeight: composerRow.implicitHeight + 16
             color: root.surface
 
             RowLayout {
+                id: composerRow
                 anchors { fill: parent; margins: 8 }
                 spacing: 8
 
-                TextField {
-                    id: inputField
+                ScrollView {
                     Layout.fillWidth: true
-                    placeholderText: (root.canEditDraft || root.voiceBusy) ? "Enter a prompt…"
-                                   : remote.busy  ? "Waiting for a reply…"
-                                   : "Connect and pick a session first"
-                    enabled: root.canEditDraft
-                    color: root.textPrimary
-                    placeholderTextColor: root.textDim
-                    font.pixelSize: 14
-                    background: Rectangle {
-                        radius: 8
-                        color: root.bg
-                        border.color: inputField.activeFocus ? root.accent : "#44445a"
-                        border.width: 1
-                    }
+                    Layout.minimumWidth: 0
+                    Layout.preferredHeight: inputField.editorHeight
+                    Layout.alignment: Qt.AlignBottom
+                    contentWidth: availableWidth
+                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                    ScrollBar.vertical.policy: ScrollBar.AsNeeded
 
-                    Keys.onReturnPressed: sendBtn.clicked()
+                    PromptEditor {
+                        id: inputField
+                        placeholderText: (root.canEditDraft || root.voiceBusy) ? "Enter a prompt…"
+                                       : remote.busy  ? "Waiting for a reply…"
+                                       : "Connect and pick a session first"
+                        enabled: root.canEditDraft
+                        color: root.textPrimary
+                        placeholderTextColor: root.textDim
+                        font.pixelSize: 14
+                        background: Rectangle {
+                            radius: 8
+                            color: root.bg
+                            border.color: inputField.activeFocus ? root.accent : "#44445a"
+                            border.width: 1
+                        }
 
-                    // Let the compositor see bare modifier presses (layout switching).
-                    Keys.onPressed: function(event) {
-                        const modKeys = [
-                            Qt.Key_Shift, Qt.Key_Alt, Qt.Key_Control, Qt.Key_Meta,
-                            Qt.Key_AltGr, Qt.Key_Super_L, Qt.Key_Super_R,
-                            Qt.Key_Mode_switch
-                        ]
-                        if (modKeys.indexOf(event.key) >= 0)
-                            event.accepted = false
+                        // Let the compositor see bare modifier presses (layout switching).
+                        Keys.onPressed: function(event) {
+                            if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                                    && (event.modifiers & Qt.ControlModifier)) {
+                                root.sendDraft()
+                                event.accepted = true
+                                return
+                            }
+                            const modKeys = [
+                                Qt.Key_Shift, Qt.Key_Alt, Qt.Key_Control, Qt.Key_Meta,
+                                Qt.Key_AltGr, Qt.Key_Super_L, Qt.Key_Super_R,
+                                Qt.Key_Mode_switch
+                            ]
+                            if (modKeys.indexOf(event.key) >= 0)
+                                event.accepted = false
+                        }
                     }
                 }
 
-                Button {
+                ActionButton {
+                    Layout.alignment: Qt.AlignBottom
                     visible: voice.available && !voice.transcribing
                     text: voice.recording ? "Stop" : "Mic"
                     enabled: voice.recording || root.canEditDraft
@@ -294,35 +320,21 @@ ApplicationWindow {
                     }
                 }
 
-                Button {
+                ActionButton {
+                    Layout.alignment: Qt.AlignBottom
                     visible: root.voiceBusy
                     enabled: !voice.cancelling
                     text: "Cancel"
                     onClicked: voice.cancel()
                 }
 
-                Button {
+                ActionButton {
                     id: sendBtn
+                    Layout.alignment: Qt.AlignBottom
                     visible: !root.voiceBusy
                     text: "Send"
                     enabled: root.canSend && (inputField.text + inputField.preeditText).trim() !== ""
-                    onClicked: {
-                        if (!enabled) return
-                        Qt.inputMethod.commit()   // include Android pre-edit text
-                        remote.sendMessage(inputField.text.trim())
-                        inputField.clear()
-                    }
-                    contentItem: Label {
-                        text: "Send"
-                        color: root.textPrimary
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                        font.pixelSize: 14
-                    }
-                    background: Rectangle {
-                        radius: 8
-                        color: sendBtn.enabled ? root.accent : "#3a3a4e"
-                    }
+                    onClicked: root.sendDraft()
                 }
             }
         }
@@ -331,14 +343,20 @@ ApplicationWindow {
     Dialog {
         id: modelDialog
         anchors.centerIn: parent
-        title: "Voice input"
+        width: Math.min(360, root.width - 32)
+        padding: 16
         modal: true
-        standardButtons: Dialog.Ok | Dialog.Cancel
+        background: Rectangle {
+            radius: 14
+            color: root.surface
+            border.color: "#44445a"
+        }
         onAccepted: root.startVoice(modelPicker.currentText, languagePicker.currentValue)
-        ColumnLayout {
-            width: Math.min(320, root.width - 64)
-            Label { text: "Language" }
-            ComboBox {
+        contentItem: ColumnLayout {
+            spacing: 10
+            Label { text: "Voice input"; color: root.textPrimary; font.bold: true; font.pixelSize: 18 }
+            Label { text: "Language"; color: root.textPrimary }
+            VoiceComboBox {
                 id: languagePicker
                 Layout.fillWidth: true
                 textRole: "label"
@@ -350,11 +368,107 @@ ApplicationWindow {
                     { label: "Auto-detect", code: "auto" }
                 ]
             }
-            Label { text: "Whisper model"; visible: modelPicker.count > 1 }
-            ComboBox {
+            Label { text: "Whisper model"; color: root.textPrimary; visible: modelPicker.count > 1 }
+            VoiceComboBox {
                 id: modelPicker
                 Layout.fillWidth: true
                 visible: count > 1
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                ActionButton { text: "Cancel"; onClicked: modelDialog.reject() }
+                ActionButton { text: "OK"; onClicked: modelDialog.accept() }
+            }
+        }
+    }
+
+    component PromptEditor: TextArea {
+        readonly property real editorHeight: Math.min(
+            Math.max(52, root.height * 0.30), Math.max(52, contentHeight + topPadding + bottomPadding))
+        wrapMode: TextEdit.Wrap
+        textFormat: TextEdit.PlainText
+        selectByMouse: true
+        leftPadding: 12
+        rightPadding: 14
+        topPadding: 15
+        bottomPadding: 15
+    }
+
+    component ActionButton: Button {
+        id: action
+        implicitWidth: 76
+        implicitHeight: 52
+        contentItem: Label {
+            text: action.text
+            color: action.enabled ? root.textPrimary : root.textDim
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            font.pixelSize: 16
+            font.bold: true
+        }
+        background: Rectangle {
+            radius: 12
+            color: action.down ? "#4d6080" : action.enabled ? "#3a4a64" : root.bg
+            border.color: action.visualFocus ? root.accent : "#44445a"
+        }
+    }
+
+    component VoiceComboBox: ComboBox {
+        id: control
+        Layout.minimumWidth: 0
+        implicitHeight: 48
+        leftPadding: 12
+        rightPadding: 36
+        indicator: Label {
+            anchors.right: parent.right
+            anchors.rightMargin: 12
+            anchors.verticalCenter: parent.verticalCenter
+            text: "▾"
+            color: root.textPrimary
+        }
+        contentItem: Label {
+            text: control.displayText
+            color: root.textPrimary
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+        background: Rectangle {
+            radius: 10
+            color: root.bg
+            border.color: control.visualFocus ? root.accent : "#44445a"
+        }
+        delegate: ItemDelegate {
+            width: ListView.view.width
+            height: 44
+            highlighted: index === control.highlightedIndex
+            contentItem: Label {
+                text: control.textAt(index)
+                color: root.textPrimary
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+            }
+            background: Rectangle {
+                radius: 7
+                color: parent.highlighted || parent.down ? "#3a4a64" : root.bg
+            }
+        }
+        popup: Popup {
+            y: control.height + 4
+            width: control.width
+            padding: 4
+            margins: 8
+            implicitHeight: Math.min(184, choices.contentHeight + topPadding + bottomPadding)
+            contentItem: ListView {
+                id: choices
+                clip: true
+                model: control.delegateModel
+                currentIndex: control.highlightedIndex
+                ScrollBar.vertical: ScrollBar {}
+            }
+            background: Rectangle {
+                radius: 10
+                color: root.bg
+                border.color: "#44445a"
             }
         }
     }
