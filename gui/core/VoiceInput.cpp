@@ -10,16 +10,22 @@
 #include <utility>
 
 #ifdef REMAI_HAS_WHISPER
-#include <sinophone/WhisperEngine.h>
+#include "VoiceModel.h"
 #include <algorithm>
 #include <cstring>
 #endif
 
 Q_LOGGING_CATEGORY(voiceTiming, "remai.voice.timing")
 
+#ifdef REMAI_BUNDLED_WHISPER
+namespace {
+const auto bundledModelName = QStringLiteral("remai-whisper.bin");
+}
+#endif
+
 struct VoiceInput::ModelCache {
 #ifdef REMAI_HAS_WHISPER
-    std::unique_ptr<sinophone::WhisperEngine> engine;
+    std::unique_ptr<VoiceModel> engine;
     QString path;
     QDateTime modified;
     qint64 size = 0;
@@ -28,8 +34,17 @@ struct VoiceInput::ModelCache {
 
 VoiceInput::VoiceInput(const QString& dataDirectory, QObject* parent)
     : QObject(parent), m_cache(std::make_unique<ModelCache>()),
-      m_modelDirectory(QDir(dataDirectory).filePath(QStringLiteral("voice-models")))
+      m_modelDirectory(
+#ifdef REMAI_BUNDLED_WHISPER
+          QStringLiteral("assets:/")
+#else
+          QDir(dataDirectory).filePath(QStringLiteral("voice-models"))
+#endif
+      )
 {
+#ifdef REMAI_BUNDLED_WHISPER
+    Q_UNUSED(dataDirectory);
+#endif
     connect(&m_recorder, &VoiceRecorder::recordingChanged, this, [this](bool recording) {
         m_recording = recording;
         emit stateChanged();
@@ -67,14 +82,19 @@ bool VoiceInput::available() const
 
 QStringList VoiceInput::models() const
 {
+#ifdef REMAI_BUNDLED_WHISPER
+    return {bundledModelName};
+#else
     return QDir(m_modelDirectory).entryList({QStringLiteral("*.bin")},
                                            QDir::Files | QDir::Readable, QDir::Name);
+#endif
 }
 
-void VoiceInput::start(const QString& model)
+void VoiceInput::start(const QString& model, const QString& language)
 {
     if (!available() || m_recording || m_transcribing || !models().contains(model)) return;
     m_model = QDir(m_modelDirectory).filePath(model);
+    m_language = language;
     m_recorder.start();
 }
 
@@ -97,7 +117,7 @@ void VoiceInput::transcribe(QByteArray pcm, int sampleRate, int channels)
 #ifdef REMAI_HAS_WHISPER
     m_transcribing = true;
     emit stateChanged();
-    m_worker.setFuture(QtConcurrent::run([cache = m_cache.get(), model = m_model,
+    m_worker.setFuture(QtConcurrent::run([cache = m_cache.get(), model = m_model, language = m_language,
                                          pcm = std::move(pcm), sampleRate, channels]() mutable
                                              -> QPair<QString, QString> {
         QElapsedTimer timer;
@@ -120,32 +140,39 @@ void VoiceInput::transcribe(QByteArray pcm, int sampleRate, int channels)
         }
         pcm.clear();
         const qint64 prepareMs = timer.restart();
+#ifdef REMAI_BUNDLED_WHISPER
+        const bool cached = bool(cache->engine);
+#else
         const QFileInfo info(model);
         const auto modified = info.lastModified();
         const bool cached = cache->engine && cache->path == model &&
                             cache->modified == modified && cache->size == info.size() && info.isFile();
+#endif
         if (!cached) {
             cache->engine.reset();
-            auto engine = std::make_unique<sinophone::WhisperEngine>();
-            if (!engine->loadModel(QFile::encodeName(model).toStdString()))
+            auto engine = std::make_unique<VoiceModel>();
+            if (!engine->load(model))
                 return {{}, tr("Could not load the Whisper model.")};
             cache->engine = std::move(engine);
+#ifndef REMAI_BUNDLED_WHISPER
             cache->path = model;
             cache->modified = modified;
             cache->size = info.size();
+#endif
         }
         const qint64 loadMs = timer.restart();
-        QStringList parts;
-        for (const auto& segment : cache->engine->transcribe(samples.data(), static_cast<int>(sampleCount)))
-            parts.append(QString::fromStdString(segment.text));
+        QString transcript;
+        const bool success = cache->engine->transcribe(
+            samples.data(), static_cast<int>(sampleCount), language, transcript);
         qCInfo(voiceTiming) << "audio_ms" << sampleCount * 1000 / whisperRate
+                            << "model" << QFileInfo(model).fileName() << "language" << language
                             << "cached_model" << cached << "prepare_ms" << prepareMs
                             << "load_ms" << loadMs << "inference_ms" << timer.elapsed();
-        if (!cache->engine->lastError().empty()) {
+        if (!success) {
             cache->engine.reset();
             return {{}, tr("Whisper transcription failed.")};
         }
-        return {parts.join(QLatin1Char(' ')).trimmed(), {}};
+        return {transcript, {}};
     }));
 #else
     Q_UNUSED(pcm);

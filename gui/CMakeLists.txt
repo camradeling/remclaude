@@ -8,7 +8,15 @@ set(CMAKE_AUTOMOC ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Quick QuickControls2 Multimedia Concurrent)
 
-set(REMAI_WHISPER_ENGINE_DIR "" CACHE PATH "Sinophone Engine checkout for voice-input development")
+set(REMAI_WHISPER_ENGINE_DIR "" CACHE PATH "Sinophone Engine checkout containing whisper.cpp")
+set(REMAI_ANDROID_WHISPER_MODEL "" CACHE FILEPATH "Original Whisper model to quantize and bundle in the Android APK")
+string(CONCAT default_whisper_sha256
+    "1be3a9b2063867b9" "37e64e2ec7483364" "a79917e157fa98c5" "d94b5c1fffea987b")
+set(REMAI_ANDROID_WHISPER_SHA256 "${default_whisper_sha256}"
+    CACHE STRING "Expected SHA-256 of the original model")
+if(REMAI_ANDROID_WHISPER_MODEL AND (NOT ANDROID OR NOT REMAI_WHISPER_ENGINE_DIR))
+    message(FATAL_ERROR "Bundling a model requires an Android build with REMAI_WHISPER_ENGINE_DIR set")
+endif()
 if(REMAI_WHISPER_ENGINE_DIR)
     set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
     set(WHISPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -19,10 +27,8 @@ if(REMAI_WHISPER_ENGINE_DIR)
         set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
     endif()
     set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
-    add_subdirectory("${REMAI_WHISPER_ENGINE_DIR}/third_party/whisper.cpp" whisper)
-    add_library(remai_whisper STATIC "${REMAI_WHISPER_ENGINE_DIR}/src/WhisperEngine.cpp")
-    target_include_directories(remai_whisper PUBLIC "${REMAI_WHISPER_ENGINE_DIR}/include")
-    target_link_libraries(remai_whisper PRIVATE whisper)
+    set(REMAI_WHISPER_SOURCE_DIR "${REMAI_WHISPER_ENGINE_DIR}/third_party/whisper.cpp")
+    add_subdirectory("${REMAI_WHISPER_SOURCE_DIR}" whisper)
 endif()
 
 # ── OpenSSL (crypto backend for libssh2) ──────────────────────────────────────
@@ -83,8 +89,11 @@ function(remclaude_setup_target tgt)
     target_link_libraries(${tgt} PRIVATE
         libssh2::libssh2_static
         Qt6::Core Qt6::Gui Qt6::Quick Qt6::QuickControls2 Qt6::Multimedia Qt6::Concurrent)
-    if(TARGET remai_whisper)
-        target_link_libraries(${tgt} PRIVATE remai_whisper)
+    if(TARGET whisper)
+        target_sources(${tgt} PRIVATE
+            ${PROJECT_SOURCE_DIR}/core/VoiceModel.cpp
+            ${PROJECT_SOURCE_DIR}/core/VoiceModel.h)
+        target_link_libraries(${tgt} PRIVATE whisper)
         target_compile_definitions(${tgt} PRIVATE REMAI_HAS_WHISPER)
     endif()
 endfunction()

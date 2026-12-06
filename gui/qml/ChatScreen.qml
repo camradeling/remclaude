@@ -21,19 +21,20 @@ ApplicationWindow {
     readonly property color errBubble:  "#5a2e2e"
 
     readonly property bool voiceBusy: voice.recording || voice.transcribing
-    readonly property bool canSend: remote.connected && remote.currentSession !== "" && !remote.busy && !voiceBusy
+    readonly property bool canEditDraft: remote.currentSession !== "" && !remote.busy && !voiceBusy
+    readonly property bool canSend: remote.connected && canEditDraft
     property string voiceProfile: ""
     property string voiceSession: ""
 
-    function startVoice(model) {
-        if (!canSend)
+    function startVoice(model, language) {
+        if (!canEditDraft)
             return
         Qt.inputMethod.commit()
         Qt.inputMethod.hide()
         inputField.focus = false
         voiceProfile = profiles.currentId
         voiceSession = remote.currentSession
-        voice.start(model)
+        voice.start(model, language)
     }
 
     color: root.bg
@@ -247,10 +248,10 @@ ApplicationWindow {
                 TextField {
                     id: inputField
                     Layout.fillWidth: true
-                    placeholderText: (root.canSend || root.voiceBusy) ? "Enter a prompt…"
+                    placeholderText: (root.canEditDraft || root.voiceBusy) ? "Enter a prompt…"
                                    : remote.busy  ? "Waiting for a reply…"
                                    : "Connect and pick a session first"
-                    enabled: root.canSend
+                    enabled: root.canEditDraft
                     color: root.textPrimary
                     placeholderTextColor: root.textDim
                     font.pixelSize: 14
@@ -278,16 +279,14 @@ ApplicationWindow {
                 Button {
                     visible: voice.available && !voice.transcribing
                     text: voice.recording ? "Stop" : "Mic"
-                    enabled: voice.recording || root.canSend
+                    enabled: voice.recording || root.canEditDraft
                     onClicked: {
                         if (voice.recording) {
                             voice.stop()
                             return
                         }
                         const models = voice.models()
-                        if (models.length === 1)
-                            root.startVoice(models[0])
-                        else if (models.length > 1) {
+                        if (models.length > 0) {
                             modelPicker.model = models
                             modelDialog.open()
                         } else
@@ -332,13 +331,31 @@ ApplicationWindow {
     Dialog {
         id: modelDialog
         anchors.centerIn: parent
-        title: "Whisper model"
+        title: "Voice input"
         modal: true
         standardButtons: Dialog.Ok | Dialog.Cancel
-        onAccepted: root.startVoice(modelPicker.currentText)
-        ComboBox {
-            id: modelPicker
+        onAccepted: root.startVoice(modelPicker.currentText, languagePicker.currentValue)
+        ColumnLayout {
             width: Math.min(320, root.width - 64)
+            Label { text: "Language" }
+            ComboBox {
+                id: languagePicker
+                Layout.fillWidth: true
+                textRole: "label"
+                valueRole: "code"
+                model: [
+                    { label: "English", code: "en" },
+                    { label: "Chinese", code: "zh" },
+                    { label: "Russian", code: "ru" },
+                    { label: "Auto-detect", code: "auto" }
+                ]
+            }
+            Label { text: "Whisper model"; visible: modelPicker.count > 1 }
+            ComboBox {
+                id: modelPicker
+                Layout.fillWidth: true
+                visible: count > 1
+            }
         }
     }
 

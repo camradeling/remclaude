@@ -24,7 +24,7 @@ public:
     QString modelDirectory() const { return m_modelDirectory; }
 
     Q_INVOKABLE QStringList models() const;
-    Q_INVOKABLE void start(const QString& model);
+    Q_INVOKABLE void start(const QString& model, const QString& language);
     Q_INVOKABLE void stop();
     Q_INVOKABLE void cancel();
 
@@ -42,6 +42,7 @@ private:
     std::unique_ptr<ModelCache> m_cache;
     QString m_modelDirectory;
     QString m_model;
+    QString m_language;
     bool m_recording = false;
     bool m_transcribing = false;
     bool m_cancelled = false;
