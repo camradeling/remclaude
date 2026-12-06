@@ -72,15 +72,14 @@ ApplicationWindow {
         // ── Header ───────────────────────────────────────────────────────────
         Rectangle {
             Layout.fillWidth: true
-            height: 52
+            implicitHeight: headerLayout.implicitHeight + 16
             color: root.surface
             enabled: !root.voiceBusy
 
-            RowLayout {
-                anchors { fill: parent; leftMargin: 8; rightMargin: 8 }
-                spacing: 8
-
-                HeaderButton { kind: "menu"; onClicked: sessionsDrawer.open() }
+            ColumnLayout {
+                id: headerLayout
+                anchors { fill: parent; margins: 8 }
+                spacing: 6
 
                 Label {
                     text: {
@@ -88,69 +87,86 @@ ApplicationWindow {
                         const session = remote.sessions.find(row => row.name === name)
                         return (session && session.title) || name || Qt.application.displayName
                     }
-                    font.pixelSize: 18
+                    font.pixelSize: 20
                     font.bold: true
                     color: root.textPrimary
                     elide: Text.ElideRight
                     Layout.fillWidth: true
+                    Layout.leftMargin: 4
                 }
 
-                // Profile chip: tap = switcher, long-press = jump to the previous profile.
-                Rectangle {
-                    id: chip
-                    visible: profiles.count > 0
-                    readonly property var st: StatusUtil.stateOf(remote.profileStates, profiles.currentId)
-                    Layout.maximumWidth: root.width * 0.38
-                    implicitWidth: chipRow.implicitWidth + 20
-                    implicitHeight: 32
-                    radius: 16
-                    color: chipMouse.pressed ? "#3a3a55" : "#33334a"
-                    border.color: "#44445a"
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    HeaderButton {
+                        kind: "menu"
+                        text: "Sessions"
+                        onClicked: sessionsDrawer.open()
+                    }
 
-                    RowLayout {
-                        id: chipRow
-                        anchors { fill: parent; leftMargin: 10; rightMargin: 10 }
-                        spacing: 6
-                        Rectangle { width: 9; height: 9; radius: 4.5; color: StatusUtil.dotColor(chip.st) }
-                        Label {
-                            text: profiles.current.name || ""
-                            color: root.textPrimary
-                            font.pixelSize: 13
-                            elide: Text.ElideRight
-                            Layout.fillWidth: true
-                            Layout.maximumWidth: root.width * 0.38 - 50
+                    // Profile chip: tap = switcher, long-press = jump to the previous profile.
+                    Rectangle {
+                        id: chip
+                        visible: profiles.count > 0
+                        readonly property var st: StatusUtil.stateOf(remote.profileStates, profiles.currentId)
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 36
+                        Layout.preferredHeight: 52
+                        radius: 16
+                        color: chipMouse.pressed ? "#3a3a55" : "#33334a"
+                        border.color: "#44445a"
+
+                        RowLayout {
+                            id: chipRow
+                            anchors { fill: parent; leftMargin: 10; rightMargin: 10 }
+                            spacing: 6
+                            Rectangle { width: 9; height: 9; radius: 4.5; color: StatusUtil.dotColor(chip.st) }
+                            Label {
+                                text: profiles.current.name || ""
+                                color: root.textPrimary
+                                font.pixelSize: 13
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                        }
+                        // Unread replies waiting in other profiles.
+                        Rectangle {
+                            visible: remote.otherUnread > 0
+                            anchors { right: parent.right; top: parent.top; margins: -3 }
+                            width: Math.max(16, otherBadge.implicitWidth + 8); height: 16; radius: 8
+                            color: root.accent
+                            Label { id: otherBadge; anchors.centerIn: parent; text: remote.otherUnread
+                                    color: root.bg; font.pixelSize: 10; font.bold: true }
+                        }
+                        MouseArea {
+                            id: chipMouse
+                            anchors.fill: parent
+                            onClicked: switcher.open()
+                            onPressAndHold: profiles.switchToPrevious()
                         }
                     }
-                    // Unread replies waiting in other profiles.
-                    Rectangle {
-                        visible: remote.otherUnread > 0
-                        anchors { right: parent.right; top: parent.top; margins: -3 }
-                        width: Math.max(16, otherBadge.implicitWidth + 8); height: 16; radius: 8
-                        color: root.accent
-                        Label { id: otherBadge; anchors.centerIn: parent; text: remote.otherUnread
-                                color: root.bg; font.pixelSize: 10; font.bold: true }
+
+                    Item { visible: !chip.visible; Layout.fillWidth: true }
+
+                    BusyIndicator {
+                        visible: remote.busy && root.width >= 360
+                        running: remote.busy
+                        implicitWidth: 28; implicitHeight: 28
                     }
-                    MouseArea {
-                        id: chipMouse
-                        anchors.fill: parent
-                        onClicked: switcher.open()
-                        onPressAndHold: profiles.switchToPrevious()
+
+                    HeaderButton {
+                        visible: remote.busy
+                        kind: "stop"
+                        text: "Cancel reply"
+                        onClicked: remote.cancel()
+                    }
+
+                    HeaderButton {
+                        kind: "more"
+                        text: "Settings"
+                        onClicked: settingsDrawer.open()
                     }
                 }
-
-                BusyIndicator {
-                    visible: remote.busy
-                    running: remote.busy
-                    implicitWidth: 28; implicitHeight: 28
-                }
-
-                HeaderButton {
-                    visible: remote.busy
-                    kind: "stop"
-                    onClicked: remote.cancel()
-                }
-
-                HeaderButton { kind: "more"; onClicked: settingsDrawer.open() }
             }
         }
 
@@ -164,11 +180,68 @@ ApplicationWindow {
             model: remote.messages
             spacing: 8
             leftMargin: 12
-            rightMargin: 12
+            rightMargin: 54
             topMargin: 12
             bottomMargin: 12
 
-            ScrollBar.vertical: ScrollBar {}
+            onContentYChanged: {
+                scrollIdle.restart()
+                if (selectionMenu.visible)
+                    selectionMenu.close()
+            }
+
+            Timer { id: scrollIdle; interval: 1600 }
+
+            Item {
+                id: scrollRail
+                parent: messageList
+                z: 2
+                anchors { top: parent.top; bottom: parent.bottom; right: parent.right; margins: 4 }
+                width: 44
+                visible: !root.voiceBusy && messageScrollBar.size < 0.999 &&
+                         (messageList.moving || scrollIdle.running || messageScrollBar.pressed ||
+                          scrollUp.down || scrollDown.down)
+
+                ScrollArrow {
+                    id: scrollUp
+                    anchors { top: parent.top; horizontalCenter: parent.horizontalCenter }
+                    enabled: !messageList.atYBeginning
+                    Accessible.name: "Scroll up"
+                    onClicked: { messageScrollBar.decrease(); scrollIdle.restart() }
+                }
+
+                Item {
+                    id: scrollTrack
+                    anchors { top: scrollUp.bottom; bottom: scrollDown.top; left: parent.left; right: parent.right }
+                }
+
+                ScrollArrow {
+                    id: scrollDown
+                    anchors { bottom: parent.bottom; horizontalCenter: parent.horizontalCenter }
+                    downwards: true
+                    enabled: !messageList.atYEnd
+                    Accessible.name: "Scroll down"
+                    onClicked: { messageScrollBar.increase(); scrollIdle.restart() }
+                }
+            }
+
+            ScrollBar.vertical: ScrollBar {
+                id: messageScrollBar
+                parent: scrollTrack
+                anchors.fill: parent
+                padding: 10
+                minimumSize: 0.07
+                stepSize: size / 3
+                background: Item {
+                    Rectangle {
+                        anchors { top: parent.top; bottom: parent.bottom; horizontalCenter: parent.horizontalCenter }
+                        width: 6
+                        radius: 3
+                        color: root.surface
+                    }
+                }
+                contentItem: Rectangle { radius: 7; color: root.accent }
+            }
 
             onCountChanged: Qt.callLater(function() { messageList.positionViewAtEnd() })
 
@@ -198,11 +271,31 @@ ApplicationWindow {
                         text: isError ? "⚠ " + modelData.text : modelData.text
                         textFormat: (isUser || isError) ? TextEdit.PlainText : TextEdit.MarkdownText
                         readOnly: true
-                        selectByMouse: true
+                        selectByMouse: Qt.platform.os !== "android" && Qt.platform.os !== "ios"
+                        activeFocusOnPress: selectByMouse
+                        persistentSelection: !selectByMouse
                         selectionColor: root.accent
                         color: root.textPrimary
                         wrapMode: TextEdit.Wrap
                         font.pixelSize: 14
+
+                        TapHandler {
+                            acceptedDevices: PointerDevice.TouchScreen | PointerDevice.Stylus
+                            gesturePolicy: TapHandler.DragThreshold
+                            onLongPressed: {
+                                if (messageList.moving)
+                                    return
+                                bubbleText.cursorPosition = bubbleText.positionAt(point.position.x, point.position.y)
+                                bubbleText.selectWord()
+                                if (bubbleText.selectedText.length === 0)
+                                    bubbleText.selectAll()
+                                selectionMenu.editor = bubbleText
+                                const location = bubbleText.mapToItem(root.contentItem, point.position.x, point.position.y)
+                                selectionMenu.x = location.x - selectionMenu.width / 2
+                                selectionMenu.y = location.y - selectionMenu.height - 12
+                                selectionMenu.open()
+                            }
+                        }
                     }
                 }
             }
@@ -214,11 +307,11 @@ ApplicationWindow {
                 wrapMode: Text.WordWrap
                 visible: remote.messages.length === 0
                 text: profiles.count === 0
-                      ? "Create a profile first: ⋮ (top right)"
+                      ? "Create a profile in Settings"
                       : !remote.connected
-                      ? (remote.busy ? "Connecting…" : "Not connected — open ⋮ (top right)")
+                      ? (remote.busy ? "Connecting…" : "Not connected — open Settings")
                       : remote.currentSession === ""
-                        ? "Open the menu (top left) to pick or create a session"
+                        ? "Open Sessions to pick or create a session"
                         : "Send a prompt…"
                 color: root.textDim
                 font.pixelSize: 14
@@ -346,11 +439,10 @@ ApplicationWindow {
         width: Math.min(360, root.width - 32)
         padding: 16
         modal: true
-        background: Rectangle {
-            radius: 14
-            color: root.surface
-            border.color: "#44445a"
-        }
+        palette.base: root.bg
+        palette.text: root.textPrimary
+        palette.highlight: root.accent
+        background: DialogSurface {}
         onAccepted: root.startVoice(modelPicker.currentText, languagePicker.currentValue)
         contentItem: ColumnLayout {
             spacing: 10
@@ -413,71 +505,73 @@ ApplicationWindow {
         }
     }
 
-    component VoiceComboBox: ComboBox {
-        id: control
-        Layout.minimumWidth: 0
-        implicitHeight: 48
-        leftPadding: 12
-        rightPadding: 36
-        indicator: Label {
-            anchors.right: parent.right
-            anchors.rightMargin: 12
-            anchors.verticalCenter: parent.verticalCenter
-            text: "▾"
-            color: root.textPrimary
+
+    component DialogSurface: Rectangle {
+        radius: 14
+        color: root.surface
+        border.color: "#44445a"
+    }
+
+    Popup {
+        id: selectionMenu
+        parent: root.contentItem
+        padding: 10
+        margins: 8
+        property var editor: null
+        onClosed: {
+            if (editor)
+                editor.deselect()
+            editor = null
         }
-        contentItem: Label {
-            text: control.displayText
-            color: root.textPrimary
-            verticalAlignment: Text.AlignVCenter
-            elide: Text.ElideRight
-        }
-        background: Rectangle {
-            radius: 10
-            color: root.bg
-            border.color: control.visualFocus ? root.accent : "#44445a"
-        }
-        delegate: ItemDelegate {
-            width: ListView.view.width
-            height: 44
-            highlighted: index === control.highlightedIndex
-            contentItem: Label {
-                text: control.textAt(index)
-                color: root.textPrimary
-                verticalAlignment: Text.AlignVCenter
-                elide: Text.ElideRight
+        background: DialogSurface {}
+        contentItem: RowLayout {
+            spacing: 8
+            ActionButton {
+                implicitWidth: 96
+                text: "Copy"
+                onClicked: {
+                    if (selectionMenu.editor)
+                        selectionMenu.editor.copy()
+                    selectionMenu.close()
+                }
             }
-            background: Rectangle {
-                radius: 7
-                color: parent.highlighted || parent.down ? "#3a4a64" : root.bg
-            }
-        }
-        popup: Popup {
-            y: control.height + 4
-            width: control.width
-            padding: 4
-            margins: 8
-            implicitHeight: Math.min(184, choices.contentHeight + topPadding + bottomPadding)
-            contentItem: ListView {
-                id: choices
-                clip: true
-                model: control.delegateModel
-                currentIndex: control.highlightedIndex
-                ScrollBar.vertical: ScrollBar {}
-            }
-            background: Rectangle {
-                radius: 10
-                color: root.bg
-                border.color: "#44445a"
+            ActionButton {
+                implicitWidth: 96
+                text: "Select all"
+                onClicked: {
+                    if (selectionMenu.editor)
+                        selectionMenu.editor.selectAll()
+                }
             }
         }
     }
 
-    component HeaderButton: ToolButton {
-        property string kind: "menu"
+    component ScrollArrow: ActionButton {
+        id: arrow
+        property bool downwards: false
         implicitWidth: 44
-        contentItem: Item { Icon { anchors.centerIn: parent; kind: parent.parent.kind; color: root.textPrimary } }
-        background: Rectangle { color: "transparent" }
+        implicitHeight: 44
+        autoRepeat: true
+        contentItem: Item {
+            Item {
+                anchors.centerIn: parent
+                width: 16
+                height: 10
+                rotation: arrow.downwards ? 180 : 0
+                Rectangle { x: 0; y: 4; width: 10; height: 2; rotation: -45; color: arrow.enabled ? root.textPrimary : root.textDim }
+                Rectangle { x: 6; y: 4; width: 10; height: 2; rotation: 45; color: arrow.enabled ? root.textPrimary : root.textDim }
+            }
+        }
+    }
+
+    component HeaderButton: ActionButton {
+        id: headerButton
+        property string kind: "menu"
+        implicitWidth: 52
+        Accessible.name: text
+        contentItem: Item {
+            Icon { anchors.centerIn: parent; kind: headerButton.kind; color: root.textPrimary }
+        }
     }
 
     // ── Sessions drawer (left) ───────────────────────────────────────────────
